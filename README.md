@@ -12,6 +12,7 @@ DiscVU is a simple audio visualizer and FSK data decoder for the STM32F746-Disco
 - **Classic LED Spectrogram**: Vintage hardware-style segmented bars with Green-Yellow-Red logic.
 - **Real-Time Waterfall**: Scrolling frequency history with customizable gain and color mapping.
 - **Logarithmic VU Meters**: Accurate RMS power meters with peak hold and adjustable sensitivity (x0.5 to x8).
+- **Headphone Monitor**: Live L/R mic (or line-in) passthrough to the headphone jack, so the board can drive external VU meters.
 - **FSK Decoder (Bell 202)**: Real-time decoding of tape-based data streams (1200/2200Hz).
 - **Metadata Mapping**: Automatic lookup of "Now Playing" information from an SD card database (`audiodb.txt`).
 - **Low Latency Graphics**: DMA2D-accelerated rendering with flicker-free double buffering on the 480x272 LCD.
@@ -24,6 +25,7 @@ This project is specifically designed for the **STM32F746G-Discovery** kit.
 - **Wi-Fi Shield (Optional)**: [RobotShop ESP8266 Wi-Fi Shield (RB-Mfk-14)](https://www.robotshop.com/) (Arduino Uno form-factor shield stacked directly onto the DISCO Arduino headers, communicating over USART6).
   - *Jumper Configuration*: Ensure the jumpers are set to the default positions connecting `ESP_TX` / `ESP_RX` to digital pins **0 and 1** (hardware UART TX/RX on the Discovery Arduino headers).
 - **Audio Input**: Onboard MEMS microphones or Line-In via the 3.5mm jack.
+- **Audio Output**: The green 3.5mm jack carries a live monitor of the selected input. For the mics this is a true stereo pair, and the footer gain button (x0.5 to x8) sets the monitor level as well as the meter sensitivity, so the same setting drives external VU meters. Line-In is monitored at a fixed -26 dB so the codec noise floor stays inaudible.
 - **Storage**: MicroSD card (FAT32) for metadata database, mapping files, and Wi-Fi configuration.
 
 ## 📡 Wi-Fi Configuration & HTTP API

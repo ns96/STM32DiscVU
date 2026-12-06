@@ -2485,6 +2485,11 @@ static void cycleVUGain() {
     updateActiveGain();
     buttons[2].text = vu_gain_texts[vu_gain_idx];
 }
+
+float Visualizer_GetMeterGain(void) {
+    return vu_gain_vals[vu_gain_idx];
+}
+
 static uint32_t Color565ToARGB(uint16_t rgb565) {
     uint32_t r = (rgb565 >> 11) & 0x1F; uint32_t g = (rgb565 >> 5) & 0x3F; uint32_t b = rgb565 & 0x1F;
     return 0xFF000000 | (((r*255)/31) << 16) | (((g*255)/63) << 8) | ((b*255)/31);

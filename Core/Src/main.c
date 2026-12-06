@@ -1823,22 +1823,99 @@ static void Audio_Bridge_Process(int16_t* inBuf, uint32_t samples) {
     }
 }
 
+/* ---- Headphone monitor ------------------------------------------------------
+   SAI2 runs a single TDM frame carrying both directions, so the buffer the input
+   DMA fills is the buffer the output DMA plays. Copying the selected input pair
+   into the transmit frame puts the live mic/line signal on the headphone jack,
+   which is what an external VU meter is driven from.
+
+   WM8994 AIF1 is programmed right-justified (reg 0x300 = 0x4010), so each 32-bit
+   TDM half-frame carries its sample in the SECOND halfword: left is slot 1, right
+   is slot 3, and slots 0/2 are padding that always reads back zero. Reading a
+   fixed slot pair therefore loses a channel - sum the pair instead, and spread
+   the transmit sample over both halfwords of each side so it lands on the word
+   the DAC actually clocks in.
+
+   The two on-board MEMS mics are a real stereo pair, so unlike a single-mic build
+   there is no need to synthesise a side signal to stop the L/R meters moving
+   identically.
+
+   Raw mic level is only around -68 dBFS at this gain setting, so the mic path
+   carries MON_MAKEUP of fixed gain on top of the on-screen meter gain (x0.5..x8),
+   which puts the default around the +30 dB that a room-noise VU driver wants.
+
+   Line-in keeps its fixed -26 dB pad: the codec input gain that the FSK decoder
+   needs otherwise makes the ADC noise floor audible in the headphones. */
+#define MON_GAIN_COEFF  0.0015f   /* per 4-sample frame: ~55 ms ramp at 48 kHz */
+#define MON_SOFT_KNEE   0.80f     /* linear below this level ... */
+#define MON_SOFT_MAX    1.20f     /* ... reaching full scale here, clamped above */
+#define MON_MAKEUP      15.8489f  /* +24 dB of fixed mic monitor gain */
+
+static float s_monGain = 1.0f;
+
+static int16_t Monitor_Limit(float x) {
+    const float a = fabsf(x);
+    if (a <= MON_SOFT_KNEE) {
+        return (int16_t)(x * 32767.0f);
+    }
+    if (a >= MON_SOFT_MAX) {
+        return (x < 0.0f) ? -32767 : 32767;
+    }
+    const float s = (a - MON_SOFT_KNEE) / (MON_SOFT_MAX - MON_SOFT_KNEE);
+    const float y = MON_SOFT_KNEE + (MON_SOFT_MAX - MON_SOFT_KNEE) * (s - 0.5f * s * s);
+    return (int16_t)((x < 0.0f ? -y : y) * 32767.0f);
+}
+
+static void Audio_FillEncode(int16_t* pOut) {
+    for (int i = 0; i < AUDIO_BUFFER_SIZE / 2; i += 4) {
+        const int16_t sample = FSK_FIFO_Pop();
+        pOut[i]     = sample;
+        pOut[i + 1] = sample;
+        pOut[i + 2] = sample;
+        pOut[i + 3] = sample;
+    }
+}
+
+static void Audio_MonitorCopy(int16_t* pIn, int16_t* pOut) {
+    extern bool g_InputLineIn;
+
+    const float target = g_InputLineIn ? 1.0f
+                                      : Visualizer_GetMeterGain() * MON_MAKEUP;
+
+    for (int i = 0; i < AUDIO_BUFFER_SIZE / 2; i += 4) {
+        // Padding halfword + sample halfword; the padding side always reads zero,
+        // so the sum is the channel whatever the codec's slot alignment is.
+        float l = ((float)pIn[i]     + (float)pIn[i + 1]) * (1.0f / 32768.0f);
+        float r = ((float)pIn[i + 2] + (float)pIn[i + 3]) * (1.0f / 32768.0f);
+
+        if (g_InputLineIn) {
+            l *= 0.05f;
+            r *= 0.05f;
+        }
+
+        s_monGain += (target - s_monGain) * MON_GAIN_COEFF;
+
+        const int16_t outL = Monitor_Limit(l * s_monGain);
+        const int16_t outR = Monitor_Limit(r * s_monGain);
+
+        // Right-justified transmit: the DAC clocks the second halfword of each
+        // 32-bit side, so repeat each sample across both halfwords of its side.
+        pOut[i]     = outL;
+        pOut[i + 1] = outL;
+        pOut[i + 2] = outR;
+        pOut[i + 3] = outR;
+    }
+}
 void BSP_AUDIO_IN_TransferComplete_CallBack(void) {
+    int16_t* pIn  = &audio_buffer[AUDIO_BUFFER_SIZE / 2];
+    int16_t* pOut = &playback_buffer[AUDIO_BUFFER_SIZE / 2];
+
     // 1. Invalidate input buffer so CPU sees what DMA wrote
-    SCB_InvalidateDCache_by_Addr((uint32_t*)&audio_buffer[AUDIO_BUFFER_SIZE / 2], AUDIO_BUFFER_SIZE);
+    SCB_InvalidateDCache_by_Addr((uint32_t*)pIn, AUDIO_BUFFER_SIZE);
 
     if (g_IsEncoding) {
-        int16_t* pOut = &playback_buffer[AUDIO_BUFFER_SIZE / 2];
-        // 4nd-Slot Duplication: Fill all 4 slots with signal
-        // This ensures the audio reaches the codec regardless of slot mapping
-        for (int i = 0; i < AUDIO_BUFFER_SIZE / 2; i += 4) {
-            int16_t sample = FSK_FIFO_Pop();
-            pOut[i]   = sample; // Slot 0
-            pOut[i+1] = sample; // Slot 1
-            pOut[i+2] = sample; // Slot 2
-            pOut[i+3] = sample; // Slot 3
-        }
-        
+        Audio_FillEncode(pOut);
+
         static uint32_t lastDbgTC = 0;
         if (HAL_GetTick() - lastDbgTC > 1000) {
             lastDbgTC = HAL_GetTick();
@@ -1848,81 +1925,34 @@ void BSP_AUDIO_IN_TransferComplete_CallBack(void) {
             BSP_AUDIO_OUT_SetMute(AUDIO_MUTE_OFF);
         }
     } else {
-        extern bool g_InputLineIn;
-        int16_t* pIn = &audio_buffer[AUDIO_BUFFER_SIZE / 2];
-        int16_t* pOut = &playback_buffer[AUDIO_BUFFER_SIZE / 2];
-        for (int i = 0; i < AUDIO_BUFFER_SIZE / 2; i += 4) {
-             int16_t srcL = g_InputLineIn ? pIn[i]   : pIn[i+2];
-             int16_t srcR = g_InputLineIn ? pIn[i+1] : pIn[i+3];
-
-             // Digital Monitor Attenuation (-26dB pad)
-             // The FSK decoder requires the loud +30dB analog hardware gain, which 
-             // unfortunately digitizes the ADC's thermal noise floor as loud hiss.
-             // By attenuating the headphone passthrough by 95%, we push the hiss
-             // into total silence, while still letting the user monitor the loud FSK tones.
-             if (g_InputLineIn) {
-                 srcL = (int16_t)((float)srcL * 0.05f);
-                 srcR = (int16_t)((float)srcR * 0.05f);
-             }
-
-             pOut[i]   = srcL;
-             pOut[i+1] = srcR;
-             pOut[i+2] = srcL;
-             pOut[i+3] = srcR;
-        }
+        Audio_MonitorCopy(pIn, pOut);
     }
-    
+
     // 2. Clean playback buffer so DMA sees what CPU wrote
-    SCB_CleanDCache_by_Addr((uint32_t*)&playback_buffer[AUDIO_BUFFER_SIZE / 2], AUDIO_BUFFER_SIZE);
-    
-    Audio_Bridge_Process(&audio_buffer[AUDIO_BUFFER_SIZE / 2], AUDIO_BUFFER_SIZE / 2);
-    audio_ready |= 1; 
+    SCB_CleanDCache_by_Addr((uint32_t*)pOut, AUDIO_BUFFER_SIZE);
+
+    Audio_Bridge_Process(pIn, AUDIO_BUFFER_SIZE / 2);
+    audio_ready |= 1;
 }
 
 void BSP_AUDIO_IN_HalfTransfer_CallBack(void) {
+    int16_t* pIn  = &audio_buffer[0];
+    int16_t* pOut = &playback_buffer[0];
+
     // 1. Invalidate input buffer so CPU sees what DMA wrote
-    SCB_InvalidateDCache_by_Addr((uint32_t*)&audio_buffer[0], AUDIO_BUFFER_SIZE);
+    SCB_InvalidateDCache_by_Addr((uint32_t*)pIn, AUDIO_BUFFER_SIZE);
 
     if (g_IsEncoding) {
-        int16_t* pOut = &playback_buffer[0];
-        // 4nd-Slot Duplication: Fill all 4 slots with signal
-        for (int i = 0; i < AUDIO_BUFFER_SIZE / 2; i += 4) {
-            int16_t sample = FSK_FIFO_Pop();
-            pOut[i]   = sample; 
-            pOut[i+1] = sample; 
-            pOut[i+2] = sample; 
-            pOut[i+3] = sample; 
-        }
+        Audio_FillEncode(pOut);
     } else {
-        extern bool g_InputLineIn;
-        int16_t* pIn = &audio_buffer[0];
-        int16_t* pOut = &playback_buffer[0];
-        for (int i = 0; i < AUDIO_BUFFER_SIZE / 2; i += 4) {
-             int16_t srcL = g_InputLineIn ? pIn[i]   : pIn[i+2];
-             int16_t srcR = g_InputLineIn ? pIn[i+1] : pIn[i+3];
-
-             // Digital Monitor Attenuation (-26dB pad)
-             // The FSK decoder requires the loud +30dB analog hardware gain, which 
-             // unfortunately digitizes the ADC's thermal noise floor as loud hiss.
-             // By attenuating the headphone passthrough by 95%, we push the hiss
-             // into total silence, while still letting the user monitor the loud FSK tones.
-             if (g_InputLineIn) {
-                 srcL = (int16_t)((float)srcL * 0.05f);
-                 srcR = (int16_t)((float)srcR * 0.05f);
-             }
-
-             pOut[i]   = srcL;
-             pOut[i+1] = srcR;
-             pOut[i+2] = srcL;
-             pOut[i+3] = srcR;
-        }
+        Audio_MonitorCopy(pIn, pOut);
     }
-    
-    // 2. Clean playback buffer so DMA sees what CPU wrote
-    SCB_CleanDCache_by_Addr((uint32_t*)&playback_buffer[0], AUDIO_BUFFER_SIZE);
 
-    Audio_Bridge_Process(&audio_buffer[0], AUDIO_BUFFER_SIZE / 2);
-    audio_ready |= 2; 
+    // 2. Clean playback buffer so DMA sees what CPU wrote
+    SCB_CleanDCache_by_Addr((uint32_t*)pOut, AUDIO_BUFFER_SIZE);
+
+    Audio_Bridge_Process(pIn, AUDIO_BUFFER_SIZE / 2);
+    audio_ready |= 2;
 }
 
 void BSP_AUDIO_IN_Error_CallBack(void) {

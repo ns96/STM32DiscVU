@@ -102,6 +102,10 @@ typedef struct {
 void Visualizer_GetStatsSnapshot(TapeStatsSnapshot* outSnapshot);
 void Visualizer_SetBaudRate(float baud);
 
+// Current meter gain (x0.5..x8 button), independent of which view is showing.
+// Also scales the mic monitor level feeding the headphone output.
+float Visualizer_GetMeterGain(void);
+
 void Visualizer_GetFSKText(char* outBuf, uint16_t maxLen);
 void Visualizer_GetStatsText(char* outBuf, uint16_t maxLen);
 void Visualizer_GetLastLine(char* outBuf, uint16_t maxLen);
