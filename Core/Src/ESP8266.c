@@ -638,6 +638,51 @@ bool ESP8266_Init(UART_HandleTypeDef* huart) {
         return false;
     }
 
+    // Start every boot from a known module state.
+    //
+    // AT+RST abandons a partial AT+CIPSEND payload. Without it, a module left
+    // mid-transfer keeps waiting for the rest of that payload and treats every
+    // following AT command as payload bytes, so it never answers again - which is
+    // why a wedged module used to need a power cycle rather than a reset. It also
+    // frees any TCP link slots leaked by earlier transfers (the module allows 5,
+    // and they survive an STM32 reset because this init never reset the module).
+    //
+    // AT+UART_CUR is current-session only, so the module comes back at its stored
+    // default baud: reconfigure USART6 to match and verify before going further.
+    printf("[ESP8266] Resetting module to clear stale links...\r\n");
+    ESP8266_SendCommand("AT+RST", "ready", 5000);
+    osDelay(800);
+
+    activeBaud = 115200;
+    SetUARTBaudAndSwap(activeBaud, activeSwap);
+    osDelay(100);
+
+    bool resynced = false;
+    for (int t = 0; t < 5 && !resynced; t++) {
+        char r[64] = {0};
+        resynced = ESP8266_SendCommandResponse("AT", r, sizeof(r), 800);
+        if (!resynced) osDelay(250);
+    }
+    if (!resynced) {
+        // The stored default is not necessarily 115200 (only AT+UART_DEF changes
+        // it, but be defensive): look for whatever the module actually came back on.
+        static const uint32_t postResetBauds[] = {9600, 57600, 74880, 115200};
+        for (int b = 0; b < 4 && !resynced; b++) {
+            SetUARTBaudAndSwap(postResetBauds[b], activeSwap);
+            char r[64] = {0};
+            if (ESP8266_SendCommandResponse("AT", r, sizeof(r), 800)) {
+                activeBaud = postResetBauds[b];
+                resynced = true;
+            }
+        }
+    }
+    if (!resynced) {
+        printf("[ESP8266] ERROR: module did not answer after AT+RST\r\n");
+        g_CurrentStatus = ESP8266_STATUS_INIT_FAILED;
+        return false;
+    }
+    printf("[ESP8266] Module reset OK, responding at %lu baud\r\n", (unsigned long)activeBaud);
+
     if (activeBaud != 115200) {
         printf("[ESP8266] Switching module baud to 115200...\r\n");
         ESP8266_SendCommand("AT+UART_CUR=115200,8,1,0,0", "OK", 1000);
