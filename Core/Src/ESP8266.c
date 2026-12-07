@@ -16,6 +16,15 @@ static char g_CurrentMAC[32] = "";
 static char g_ConnectedSSID[64] = "";
 static ESP8266_PacketCallback_t g_PacketCallback = NULL;
 
+// Current link state, recorded by SetUARTBaudAndSwap().
+static uint32_t s_linkBaud = 115200;
+static bool     s_linkSwapped = false;
+
+// Set when a CIPSEND transaction does not complete. The module may then be stuck
+// part-way through a payload, where it treats every following AT command as more
+// payload and never answers again - recoverable only by resetting the module.
+static volatile bool s_atDesync = false;
+
 // Ring buffer helpers
 static inline uint16_t RxAvailable(void) {
     uint16_t head = g_RxHead;
@@ -352,9 +361,45 @@ bool ESP8266_CloseServer(void) {
     return ESP8266_SendCommand("AT+CIPSERVER=0", "OK", 2000);
 }
 
+// A module that stalled mid-payload is waiting for the rest of a length it was
+// told about, and treats everything as payload - including an AT+RST. Feeding it
+// `len` filler bytes satisfies whatever remainder is outstanding and returns it to
+// command mode, which is a ~1 s in-place recovery instead of a full module reset
+// (which drops the Wi-Fi association for several seconds).
+static bool ResyncByFillingPayload(uint16_t len) {
+    for (uint16_t i = 0; i < len; i++) {
+        TxByte(0x00);
+    }
+
+    static char resp[96];
+    uint32_t start = HAL_GetTick();
+    uint16_t idx = 0;
+    resp[0] = '\0';
+
+    while (HAL_GetTick() - start < 1500) {
+        PollUARTRegister();
+        uint8_t b;
+        while (RxReadByte(&b)) {
+            if (idx < sizeof(resp) - 1) {
+                resp[idx++] = (char)b;
+                resp[idx] = '\0';
+            }
+        }
+        if (strstr(resp, "SEND OK") || strstr(resp, "SEND FAIL") || strstr(resp, "ERROR")) {
+            ESP8266_ClearRxBuffer();
+            return true;
+        }
+        osDelay(2);
+    }
+    return false;
+}
+
 // Send TCP Data to specific link_id
 bool ESP8266_SendTCPData(uint8_t link_id, const uint8_t* data, uint16_t len) {
     if (!g_hUart || !g_hUart->Instance || !data || len == 0) return false;
+    // Already desynced: every command would be swallowed as payload anyway, and
+    // waiting out the timeouts just delays recovery.
+    if (s_atDesync) return false;
 
     char cmd[32];
     snprintf(cmd, sizeof(cmd), "AT+CIPSEND=%d,%d", link_id, len);
@@ -391,9 +436,18 @@ bool ESP8266_SendTCPData(uint8_t link_id, const uint8_t* data, uint16_t len) {
             osDelay(2);
         }
         printf("[ESP8266] CIPSEND %d/%u no SEND OK: '%s'\r\n", link_id, len, resp);
+        // Close out the outstanding payload first; only if that fails is the link
+        // actually wedged and in need of a module reset.
+        if (ResyncByFillingPayload(len)) {
+            printf("[ESP8266] Payload closed by filler, link still in sync\r\n");
+            return false;
+        }
+        s_atDesync = true;
         return false;
     }
     printf("[ESP8266] CIPSEND %d/%u no prompt\r\n", link_id, len);
+    ESP8266_ClearRxBuffer();
+    s_atDesync = true;
     return false;
 }
 
@@ -558,6 +612,10 @@ static void SetUARTBaudAndSwap(uint32_t baud, bool swap) {
         g_hUart->Instance->ICR = 0xFFFFFFFF;
         g_hUart->Instance->CR1 |= USART_CR1_RXNEIE;
     }
+    // Single choke point for every baud change, so recovery always knows the
+    // current state without the caller having to track it.
+    s_linkBaud = baud;
+    s_linkSwapped = swap;
     osDelay(50);
 }
 
@@ -576,6 +634,46 @@ static void ForceModuleBaud115200(bool swap) {
     }
     SetUARTBaudAndSwap(115200, swap);
     osDelay(50);
+}
+
+// Raises the link to the fastest speed the module will hold, then applies the
+// session settings. Shared by boot and by runtime recovery so the two cannot drift.
+// 460800 is tried first: at 921600 the module's UART receive buffer can be overrun
+// during a multi-KB transfer (there is no RTS/CTS on this shield). 460800 still
+// gives ~46 KB/s, comfortably more than a dashboard needs.
+static void ApplySessionSettings(void) {
+    static const uint32_t fastBauds[] = { 460800, 921600 };
+
+    for (int b = 0; b < 2; b++) {
+        char bcmd[48];
+        char bresp[64] = {0};
+        snprintf(bcmd, sizeof(bcmd), "AT+UART_CUR=%lu,8,1,0,0", (unsigned long)fastBauds[b]);
+
+        if (!ESP8266_SendCommand(bcmd, "OK", 1000)) {
+            printf("[ESP8266] %lu baud rejected by module\r\n", (unsigned long)fastBauds[b]);
+            continue;
+        }
+        SetUARTBaudAndSwap(fastBauds[b], s_linkSwapped);
+
+        bool confirmed = false;
+        for (int t = 0; t < 3 && !confirmed; t++) {
+            bresp[0] = '\0';
+            confirmed = ESP8266_SendCommandResponse("AT", bresp, sizeof(bresp), 500);
+            if (!confirmed) osDelay(30);
+        }
+
+        if (confirmed) {
+            printf("[ESP8266] Link speed: %lu baud\r\n", (unsigned long)fastBauds[b]);
+            break;
+        }
+
+        printf("[ESP8266] %lu baud did not confirm, reverting to 115200\r\n", (unsigned long)fastBauds[b]);
+        ForceModuleBaud115200(s_linkSwapped);
+    }
+
+    ESP8266_SetEcho(false);
+    ESP8266_SetStationMode();
+    ESP8266_EnableMultipleConnections(true);
 }
 
 // Master Initialization
@@ -690,42 +788,10 @@ bool ESP8266_Init(UART_HandleTypeDef* huart) {
         osDelay(100);
     }
 
-    // Raise the link speed. In polled mode the AT layer costs ~10.8 us per byte
-    // at 921600 against ~87 us at 115200, because TxByte spins on TXE, so the
-    // same dashboard traffic becomes 8x cheaper in both wall time and CPU. The
-    // dashboards alone need this; FSK streaming is happy at 115200.
-    // 460800 is tried first: at 921600 the module's UART receive buffer can be
-    // overrun during a multi-KB page transfer (there is no RTS/CTS on this shield),
-    // which shows up as intermittently truncated pages. 460800 still gives ~46 KB/s,
-    // comfortably more than a dashboard needs. 921600 remains as a fallback claim so
-    // the ladder is honest about what was negotiated.
-    static const uint32_t fastBauds[] = { 460800, 921600 };
-    for (int b = 0; b < 2; b++) {
-        char bcmd[48];
-        char bresp[64] = {0};
-        snprintf(bcmd, sizeof(bcmd), "AT+UART_CUR=%lu,8,1,0,0", (unsigned long)fastBauds[b]);
-
-        if (!ESP8266_SendCommand(bcmd, "OK", 1000)) {
-            printf("[ESP8266] %lu baud rejected by module\r\n", (unsigned long)fastBauds[b]);
-            continue;
-        }
-        SetUARTBaudAndSwap(fastBauds[b], activeSwap);
-
-        bool confirmed = false;
-        for (int t = 0; t < 3 && !confirmed; t++) {
-            bresp[0] = '\0';
-            confirmed = ESP8266_SendCommandResponse("AT", bresp, sizeof(bresp), 500);
-            if (!confirmed) osDelay(30);
-        }
-
-        if (confirmed) {
-            printf("[ESP8266] Link speed: %lu baud\r\n", (unsigned long)fastBauds[b]);
-            break;
-        }
-
-        printf("[ESP8266] %lu baud did not confirm, reverting to 115200\r\n", (unsigned long)fastBauds[b]);
-        ForceModuleBaud115200(activeSwap);
-    }
+    // Raise the link speed, then apply echo/station/multiple-connection settings.
+    // ApplySessionSettings() is shared with runtime recovery, so the two paths
+    // cannot drift apart.
+    ApplySessionSettings();
 
     printf("[ESP8266] AT Communication OK\r\n");
     char gmr[256] = {0};
@@ -733,11 +799,63 @@ bool ESP8266_Init(UART_HandleTypeDef* huart) {
         printf("[ESP8266 FW]\r\n%s\r\n", gmr);
     }
 
-    ESP8266_SetEcho(false);
-    ESP8266_SetStationMode();
-    ESP8266_EnableMultipleConnections(true);
-    
     g_CurrentStatus = ESP8266_STATUS_DISCONNECTED;
+    return true;
+}
+
+bool ESP8266_NeedsRecovery(void) {
+    return s_atDesync;
+}
+
+void ESP8266_ClearRecovery(void) {
+    s_atDesync = false;
+}
+
+// Runtime recovery. A module left part-way through a CIPSEND payload keeps waiting
+// for the missing bytes and treats every following AT command as payload, so it
+// never answers again; only a module reset abandons that payload. This performs the
+// same reset-and-reinitialise sequence as boot, so a desync costs a couple of
+// seconds instead of leaving the device dead until it is power-cycled.
+// On success the caller must restart the TCP server: AT+RST drops it.
+bool ESP8266_ResetAndReinit(void) {
+    printf("[ESP8266] Recovering: AT+RST to abandon a partial payload\r\n");
+    s_atDesync = false;
+
+    ESP8266_SendCommand("AT+RST", "ready", 5000);
+    osDelay(800);
+
+    SetUARTBaudAndSwap(115200, s_linkSwapped);
+    osDelay(100);
+
+    // AT+UART_CUR does not persist, so the module returns at its stored default.
+    bool ok = false;
+    static const uint32_t postResetBauds[] = {115200, 9600, 57600, 74880};
+    for (int b = 0; b < 4 && !ok; b++) {
+        if (b > 0) SetUARTBaudAndSwap(postResetBauds[b], s_linkSwapped);
+        for (int t = 0; t < 3 && !ok; t++) {
+            char r[64] = {0};
+            ok = ESP8266_SendCommandResponse("AT", r, sizeof(r), 800);
+            if (!ok) osDelay(200);
+        }
+    }
+    if (!ok) {
+        printf("[ESP8266] Recovery failed: module silent after reset\r\n");
+        return false;
+    }
+
+    ApplySessionSettings();
+
+    // AT+RST re-associates from the stored credentials, but that takes a few
+    // seconds. Waiting for an address here is what stops the recovery loop from
+    // declaring success and then immediately failing the next send.
+    char ip[32];
+    if (!ESP8266_GetIP(ip, sizeof(ip))) {
+        printf("[ESP8266] Recovery: no IP after reset, falling back to reconnect\r\n");
+        return false;
+    }
+
+    printf("[ESP8266] Recovery complete, link at %lu baud, IP %s\r\n",
+           (unsigned long)s_linkBaud, ip);
     return true;
 }
 

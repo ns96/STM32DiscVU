@@ -701,7 +701,7 @@ void StartWiFiTask(void const* argument) {
         printf("[WIFI_TASK] Connecting to '%s'...\r\n", g_SSID);
 
         if (ESP8266_ConnectWiFi(g_SSID, g_Password, 25000)) {
-            char ip[32];
+            char ip[32] = "0.0.0.0";
             if (ESP8266_GetIP(ip, sizeof(ip))) {
                 snprintf(g_DisplayStatus, sizeof(g_DisplayStatus), "WiFi: %s", ip);
             } else {
@@ -718,6 +718,28 @@ void StartWiFiTask(void const* argument) {
             bool isConnected = true;
             while (isConnected) {
                 ESP8266_Process();
+
+                // A CIPSEND that never completed leaves the module part-way through
+                // a payload, where it swallows every following AT command. Only a
+                // module reset clears that, so do it here rather than leaving the
+                // device dead until someone power-cycles it.
+                if (ESP8266_NeedsRecovery()) {
+                    ESP8266_ClearRecovery();
+                    printf("[WIFI_TASK] AT link desync - resetting module\r\n");
+                    s_RawClientLinkId = -1;
+                    if (s_RawLineQueue) {
+                        RawLineMsg dummy;
+                        while (xQueueReceive((QueueHandle_t)s_RawLineQueue, &dummy, 0) == pdTRUE);
+                    }
+                    if (ESP8266_ResetAndReinit() && ESP8266_StartServer(80)) {
+                        snprintf(g_DisplayStatus, sizeof(g_DisplayStatus), "WiFi: %s", ip);
+                        printf("[WIFI_TASK] Recovered, server back on http://%s/\r\n", ip);
+                        continue;
+                    }
+                    printf("[WIFI_TASK] Recovery failed, reconnecting\r\n");
+                    isConnected = false;
+                    break;
+                }
 
                 // Live Streaming for /raw client (keeps connection open and streams decoded lines)
                 if (s_RawClientLinkId >= 0) {

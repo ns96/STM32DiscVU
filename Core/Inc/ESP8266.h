@@ -53,6 +53,14 @@ bool ESP8266_CloseConnection(uint8_t link_id);
 // Periodic polling / worker function (called from RTOS task)
 void ESP8266_Process(void);
 
+// Runtime recovery for a desynced AT link (a CIPSEND that never completed).
+// ESP8266_ResetAndReinit() resets the module and re-applies session settings; the
+// caller must restart the TCP server afterwards, and any previously known link ids
+// become invalid.
+bool ESP8266_NeedsRecovery(void);
+void ESP8266_ClearRecovery(void);
+bool ESP8266_ResetAndReinit(void);
+
 // Status Access
 ESP8266_Status ESP8266_GetStatus(void);
 const char* ESP8266_GetStatusString(void);
