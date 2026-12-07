@@ -218,6 +218,17 @@ int g_EncodeSeconds = 0;
 uint32_t g_LastEncodeTick = 0;
 FSK_Modem g_TxModem;
 int g_SpectrumMode = 0;
+
+// Spectrum charts: 0..3 are the analyser views, 4 is the live waveform.
+#define SPECTRUM_MODE_SCOPE 4
+#define SPECTRUM_MODES     5
+
+// Right third of the visualiser band freezes the spectrum chart. It freezes the SOURCE
+// data, not the pixels: the band is triple buffered, so freezing rendered pixels would
+// flicker between three different stale frames as the buffers cycle.
+static bool g_SpecHold = false;
+static bool SpecFrozen(void) { return g_SpecHold && g_ShowSpectrum; }
+
 static const int splitX = 240;
 static void UpdateFSKEncode(void);
 static void drawPCMF1(void);
@@ -791,6 +802,7 @@ static bool ts_enabled = false;
 
 // --- Prototypes ---
 static void drawSpectrum(void);
+static void drawScope(void);
 static void drawVU(void);
 static void drawWaterfall(void);
 static void cycleBaudRate(void);
@@ -1075,6 +1087,9 @@ void Visualizer_Init(void) {
 
 void Visualizer_ProcessAudio(int16_t* inBuf, uint32_t samples) {
     extern volatile bool g_IsEncoding;
+    // Feed the web dashboards before any early-out so /data keeps streaming in
+    // simulation mode too. This is a cheap decimating tap (~128 samples/buffer).
+    WebAudio_Push(inBuf, samples);
     if (g_IsEncoding) g_SimulationMode = false; // Force real view during encoding
 
     // PCM-F1 ring buffer - raw samples for the bit-stream view. It is only ever READ by
@@ -1085,7 +1100,12 @@ void Visualizer_ProcessAudio(int16_t* inBuf, uint32_t samples) {
     // Skip the buffer entirely unless the PCM-F1 view is active. When it is switched on the
     // ring refills within a few audio buffers (~85 ms) and the display is correct from then.
     uint32_t step = 4;
-    if (g_ShowPCMF1) {
+    // The waveform chart shares this ring, so keep it filling while that chart is shown.
+    const bool needRing = g_ShowPCMF1 ||
+                          (g_ShowSpectrum && g_SpectrumMode == SPECTRUM_MODE_SCOPE);
+    // HOLD must stop the write side too: the ring is only 2048 entries and wraps every
+    // ~43 ms, so latching a read index would still show new data.
+    if (needRing && !SpecFrozen()) {
         for (uint32_t i = 0; i < samples; i += step) {
             int16_t sL, sR;
             if (g_SimulationMode && !g_IsEncoding) {
@@ -1219,17 +1239,23 @@ void Visualizer_Update(void) {
     // The header and the button strip are fully repainted every frame, and everything
     // below the button strip was cleared once in Visualizer_Init, so a full-screen clear
     // is no longer needed (still double-buffer safe: each buffer is fully painted on visit).
-    // Waterfall and PCM-F1 repaint the whole band themselves, so they skip the clear.
-    if (!g_ShowWaterfall) {
+    // Waterfall, PCM-F1 and the scope repaint the whole band themselves, so they skip the clear.
+    if (!g_ShowWaterfall && !(g_ShowSpectrum && g_SpectrumMode == SPECTRUM_MODE_SCOPE)) {
         FillRectDMA2D(back_fb, 0, UI_VIZ_TOP, 480, UI_VIZ_BOTTOM - UI_VIZ_TOP, LCD_COLOR_BLACK);
     }
     ProfStage(PROF_CLEAR);
 
+    // HOLD freezes the source data, so every framebuffer renders identical content.
+    // Skipping the FFT also leaves fftIdx at FFT_SIZE, which stops Visualizer_ProcessAudio
+    // from writing new samples into vReal*, i.e. the spectra stay put too.
     if (g_SimulationMode) {
-        static float simP = 0.0f; simP += 0.04f * g_AnimScale; // frame-rate corrected
-        peakL = (sinf(simP) + 1.0f) * 0.5f; peakR = (cosf(simP * 1.3f) + 1.0f) * 0.5f;
-        for(int i=0; i<64; i++) fft_mag_sim[i] = (uint8_t)((sinf(simP + i*0.2f) + 1.0f) * 127.0f);
-    } else if (fftIdx >= FFT_SIZE) {
+        static float simP = 0.0f;
+        if (!SpecFrozen()) {
+            simP += 0.04f * g_AnimScale; // frame-rate corrected
+            peakL = (sinf(simP) + 1.0f) * 0.5f; peakR = (cosf(simP * 1.3f) + 1.0f) * 0.5f;
+            for(int i=0; i<64; i++) fft_mag_sim[i] = (uint8_t)((sinf(simP + i*0.2f) + 1.0f) * 127.0f);
+        }
+    } else if (fftIdx >= FFT_SIZE && !SpecFrozen()) {
         // 1. Process FFT with 50% overlap (every 256 samples)
         if (g_SpectrumMode == 1 || g_SpectrumMode == 3) {
             // Compute Left FFT
@@ -1276,11 +1302,13 @@ void Visualizer_Update(void) {
     peakL *= g_VUDecayScaled;
     peakR *= g_VUDecayScaled;
     
-    // Global Spectrum Peak Decay
+    // Global Spectrum Peak Decay (frozen with the rest of the chart while HOLD is on)
     int totalPeaks = 62; // Always 62 bands in both Mono and Split
-    for(int i=0; i<totalPeaks; i++) {
-        if (g_PeakHoldCount[i] > 0.0f) g_PeakHoldCount[i] -= g_AnimScale;
-        else if (g_SpectrumPeaks[i] > 0.0f) g_SpectrumPeaks[i] -= (g_PeakDecay * g_AnimScale);
+    if (!SpecFrozen()) {
+        for(int i=0; i<totalPeaks; i++) {
+            if (g_PeakHoldCount[i] > 0.0f) g_PeakHoldCount[i] -= g_AnimScale;
+            else if (g_SpectrumPeaks[i] > 0.0f) g_SpectrumPeaks[i] -= (g_PeakDecay * g_AnimScale);
+        }
     }
 
     // VU Peak Decay
@@ -1476,6 +1504,136 @@ void Visualizer_Update(void) {
 }
 
 
+/* ---- Live waveform (spectrum chart 5) ---------------------------------------
+   Two lanes showing the newest SCOPE_SAMPLES of the shared stereo capture ring as a
+   min/max envelope per pixel column - the same shape as the M5CoreVuMix scope, minus
+   its noise injection (this board has two real mics).
+
+   The band is built in an SRAM stage and pushed out with DMA2D in 8-row batches, for
+   the same reason drawPCMF1() stages its output: a direct CPU store into the SDRAM
+   framebuffer costs ~31 cycles/pixel and this band is 96k pixels.
+
+   Vertical scale is automatic (fast attack, slow release) because the mics sit around
+   -68 dBFS while line-in can be close to full scale, so a fixed gain is always wrong
+   for one of them.                                                                     */
+#define SCOPE_SAMPLES     1024      /* ~21 ms of history at the TDM frame rate */
+#define SCOPE_STAGE_ROWS  8
+#define SCOPE_ATTACK      0.50f
+#define SCOPE_RELEASE     0.02f
+#define SCOPE_TARGET      0.80f     /* fraction of the half-lane the window peak fills */
+#define SCOPE_COLOR_L     0xFF30C8E8u
+#define SCOPE_COLOR_R     0xFFE8A020u
+#define SCOPE_GRID_COLOR  0xFF202830u
+#define SCOPE_AXIS_COLOR  0xFF304050u
+
+static float    s_scopeGain    = 8.0f;
+static uint32_t s_scopeHoldIdx = 0;
+
+static void drawScope(void) {
+    const int centreL  = UI_VIZ_TOP + 81;   /* lanes clear of the VU overlay */
+    const int centreR  = UI_VIZ_TOP + 161;
+    const int laneHalf = 33;
+
+    static uint32_t stage[SCOPE_STAGE_ROWS * 480];
+    static int16_t  yTopL[480], yBotL[480], yTopR[480], yBotR[480];
+
+    if (!SpecFrozen()) s_scopeHoldIdx = g_PCMF1_RingIdx;
+    const uint32_t endIdx = s_scopeHoldIdx;
+    const uint32_t mask   = PCMF1_RING_SIZE - 1u;
+
+    int winPeak = 0;
+    for (int c = 0; c < 480; c++) {
+        int a = (c * SCOPE_SAMPLES) / 480;
+        int b = ((c + 1) * SCOPE_SAMPLES) / 480;
+        if (b <= a) b = a + 1;
+
+        int loL = 32767, hiL = -32768, loR = 32767, hiR = -32768;
+        for (int i = a; i < b; i++) {
+            const uint32_t idx = (endIdx - SCOPE_SAMPLES + (uint32_t)i) & mask;
+            const int16_t vl = g_PCMF1_RingL[idx];
+            const int16_t vr = g_PCMF1_RingR[idx];
+            if (vl < loL) loL = vl;
+            if (vl > hiL) hiL = vl;
+            if (vr < loR) loR = vr;
+            if (vr > hiR) hiR = vr;
+        }
+
+        const int aL = (hiL > -loL) ? hiL : -loL;
+        const int aR = (hiR > -loR) ? hiR : -loR;
+        if (aL > winPeak) winPeak = aL;
+        if (aR > winPeak) winPeak = aR;
+
+        /* Stash the envelope; the scaling cannot be applied until the peak is known. */
+        yTopL[c] = (int16_t)hiL; yBotL[c] = (int16_t)loL;
+        yTopR[c] = (int16_t)hiR; yBotR[c] = (int16_t)loR;
+    }
+
+    if (!SpecFrozen()) {
+        float target = s_scopeGain;
+        if (winPeak > 8) target = (SCOPE_TARGET * 32768.0f) / (float)winPeak;
+        if (target < 1.0f)    target = 1.0f;
+        if (target > 2048.0f) target = 2048.0f;
+        s_scopeGain += (target - s_scopeGain) *
+                       ((target < s_scopeGain) ? SCOPE_ATTACK : SCOPE_RELEASE);
+    }
+
+    const float scale = s_scopeGain * (1.0f / 32768.0f) * (float)laneHalf;
+
+    for (int c = 0; c < 480; c++) {
+        int y1 = centreL - (int)((float)yTopL[c] * scale);
+        int y2 = centreL - (int)((float)yBotL[c] * scale);
+        if (y1 > y2) { int t = y1; y1 = y2; y2 = t; }
+        yTopL[c] = (int16_t)((y1 < centreL - laneHalf) ? centreL - laneHalf : y1);
+        yBotL[c] = (int16_t)((y2 > centreL + laneHalf) ? centreL + laneHalf : y2);
+
+        y1 = centreR - (int)((float)yTopR[c] * scale);
+        y2 = centreR - (int)((float)yBotR[c] * scale);
+        if (y1 > y2) { int t = y1; y1 = y2; y2 = t; }
+        yTopR[c] = (int16_t)((y1 < centreR - laneHalf) ? centreR - laneHalf : y1);
+        yBotR[c] = (int16_t)((y2 > centreR + laneHalf) ? centreR + laneHalf : y2);
+    }
+
+    uint32_t* back_fb = (uint32_t*)hLtdcHandler.LayerCfg[0].FBStartAdress;
+    const int bandH = UI_VIZ_BOTTOM - UI_VIZ_TOP;
+
+    for (int y0 = 0; y0 < bandH; y0 += SCOPE_STAGE_ROWS) {
+        int rows = bandH - y0;
+        if (rows > SCOPE_STAGE_ROWS) rows = SCOPE_STAGE_ROWS;
+        memset(stage, 0, sizeof(uint32_t) * 480u * (size_t)rows);
+
+        const int absTop = UI_VIZ_TOP + y0;
+
+        for (int r = 0; r < rows; r++) {
+            const int y = absTop + r;
+            uint32_t* row = &stage[r * 480];
+            const bool inL = (y >= centreL - laneHalf && y <= centreL + laneHalf);
+            const bool inR = (y >= centreR - laneHalf && y <= centreR + laneHalf);
+            if (inL || inR) {
+                for (int x = 0; x < 480; x += 60) row[x] = SCOPE_GRID_COLOR;
+                if (y == centreL || y == centreR) {
+                    for (int x = 0; x < 480; x++) row[x] = SCOPE_AXIS_COLOR;
+                }
+            }
+        }
+
+        for (int c = 0; c < 480; c++) {
+            int s0 = yTopL[c] - absTop;
+            int s1 = yBotL[c] - absTop;
+            if (s0 < 0) s0 = 0;
+            if (s1 >= rows) s1 = rows - 1;
+            for (int r = s0; r <= s1; r++) stage[r * 480 + c] = SCOPE_COLOR_L;
+
+            s0 = yTopR[c] - absTop;
+            s1 = yBotR[c] - absTop;
+            if (s0 < 0) s0 = 0;
+            if (s1 >= rows) s1 = rows - 1;
+            for (int r = s0; r <= s1; r++) stage[r * 480 + c] = SCOPE_COLOR_R;
+        }
+
+        CopyBlockDMA2D(stage, back_fb + (uint32_t)absTop * 480u, 480, rows);
+    }
+}
+
 static void drawSpectrum() {
     int bottomY = UI_VIZ_BOTTOM; int maxH = UI_VIZ_BOTTOM - UI_VIZ_TOP;
     uint32_t* back_fb = (uint32_t*)hLtdcHandler.LayerCfg[0].FBStartAdress;
@@ -1483,7 +1641,12 @@ static void drawSpectrum() {
     // WAIT for DMA2D background clear to finish before CPU starts drawing arrays over it
     while (hdma2d.Instance->CR & DMA2D_CR_START);
     ProfStage(PROF_VIZWAIT);
-    
+
+    if (g_SpectrumMode == SPECTRUM_MODE_SCOPE) {
+        drawScope();
+        return;
+    }
+
     if (g_SpectrumMode == 1) {
         // --- 31/31 ISO Standard Stereo Split ---
         int barW = 7; 
@@ -2316,7 +2479,9 @@ static void handleTouch() {
                     g_CurrentLineIdx = 0;
                     xTaskResumeAll();
                 } else if (g_ShowSpectrum) {
-                    g_SpectrumMode = (g_SpectrumMode + 1) % 4;
+                    g_SpectrumMode = (g_SpectrumMode + 1) % SPECTRUM_MODES;
+                    printf("[UI] Spectrum chart -> %d%s\r\n", g_SpectrumMode,
+                           (g_SpectrumMode == SPECTRUM_MODE_SCOPE) ? " (waveform)" : "");
                 }
             } else if (zone == 1 && !g_ShowFSKEncode) { // Middle third: Toggle Peak Hold (DISABLED if FSKe panel is open)
                 g_EnablePeakHold = !g_EnablePeakHold;
@@ -2325,6 +2490,13 @@ static void handleTouch() {
                     memset(g_VUPeaks, 0, sizeof(g_VUPeaks));
                 }
             } else if (zone == 2 || (zone == 1 && g_ShowFSKEncode)) { // Right + Overlap: FSK Encode Panel Interactions
+                // Right third freezes the spectrum charts. Waterfall keeps its PCM-F1 toggle
+                // and FSK keeps the encode panel on this zone, so this is gated on the view.
+                if (zone == 2 && g_ShowSpectrum && !g_ShowWaterfall) {
+                    g_SpecHold = !g_SpecHold;
+                    printf("[UI] Spectrum HOLD: %d\r\n", (int)g_SpecHold);
+                    return;
+                }
                 if (g_ShowWaterfall) {
                     g_ShowPCMF1 = !g_ShowPCMF1;
                     updateActiveGain();
@@ -2408,8 +2580,8 @@ static void handleTouch() {
     }
 }
 
-static void toggleWaterfall() { g_ShowWaterfall = !g_ShowWaterfall; if(g_ShowWaterfall) { g_ShowSpectrum = false; g_ShowPCMF1 = false; if(g_ShowFSK) { g_ShowFSK = false; g_ShowFSKEncode = false; } } initButtons(); updateActiveGain(); }
-static void toggleSpectrum() { g_ShowSpectrum = !g_ShowSpectrum; if(g_ShowSpectrum) { g_ShowWaterfall = false; if(g_ShowFSK) { g_ShowFSK = false; g_ShowFSKEncode = false; } } initButtons(); updateActiveGain(); }
+static void toggleWaterfall() { g_ShowWaterfall = !g_ShowWaterfall; g_SpecHold = false; if(g_ShowWaterfall) { g_ShowSpectrum = false; g_ShowPCMF1 = false; if(g_ShowFSK) { g_ShowFSK = false; g_ShowFSKEncode = false; } } initButtons(); updateActiveGain(); }
+static void toggleSpectrum() { g_ShowSpectrum = !g_ShowSpectrum; g_SpecHold = false; if(g_ShowSpectrum) { g_ShowWaterfall = false; if(g_ShowFSK) { g_ShowFSK = false; g_ShowFSKEncode = false; } } initButtons(); updateActiveGain(); }
 static void toggleVU() {
     g_ShowVUMeter = !g_ShowVUMeter;
     updateActiveGain();

@@ -13,6 +13,7 @@ DiscVU is a simple audio visualizer and FSK data decoder for the STM32F746-Disco
 - **Real-Time Waterfall**: Scrolling frequency history with customizable gain and color mapping.
 - **Logarithmic VU Meters**: Accurate RMS power meters with peak hold and adjustable sensitivity (x0.5 to x8).
 - **Headphone Monitor**: Live L/R mic (or line-in) passthrough to the headphone jack, so the board can drive external VU meters.
+- **Live Waveform**: A fifth spectrum chart showing the L and R inputs as a stereo scope with automatic vertical scaling. Tap the left third of the display to cycle charts; tap the right third to freeze (HOLD) the current chart.
 - **FSK Decoder (Bell 202)**: Real-time decoding of tape-based data streams (1200/2200Hz).
 - **Metadata Mapping**: Automatic lookup of "Now Playing" information from an SD card database (`audiodb.txt`).
 - **Low Latency Graphics**: DMA2D-accelerated rendering with flicker-free double buffering on the 480x272 LCD.
