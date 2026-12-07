@@ -358,9 +358,12 @@ bool ESP8266_SendTCPData(uint8_t link_id, const uint8_t* data, uint16_t len) {
 
     char cmd[32];
     snprintf(cmd, sizeof(cmd), "AT+CIPSEND=%d,%d", link_id, len);
-    
-    // Wait for '>' prompt
-    if (ESP8266_SendCommand(cmd, ">", 2000)) {
+
+    // The '>' prompt is immediate when the module is healthy, so a long wait only
+    // converts a desync into a 5-second stall (and a multi-chunk page into a
+    // minute-long hang). Short waits plus the retry in SendTCPDataChunked recover
+    // far faster than one long timeout.
+    if (ESP8266_SendCommand(cmd, ">", 1000)) {
         for (uint16_t i = 0; i < len; i++) {
             TxByte(data[i]);
         }
@@ -371,7 +374,7 @@ bool ESP8266_SendTCPData(uint8_t link_id, const uint8_t* data, uint16_t len) {
         uint16_t idx = 0;
         resp[0] = '\0';
 
-        while (HAL_GetTick() - start < 3000) {
+        while (HAL_GetTick() - start < 1200) {
             PollUARTRegister();
             uint8_t b;
             while (RxReadByte(&b)) {
@@ -381,10 +384,16 @@ bool ESP8266_SendTCPData(uint8_t link_id, const uint8_t* data, uint16_t len) {
                 }
             }
             if (strstr(resp, "SEND OK") != NULL) return true;
-            if (strstr(resp, "SEND FAIL") != NULL || strstr(resp, "ERROR") != NULL || strstr(resp, "link is not valid") != NULL) return false;
+            if (strstr(resp, "SEND FAIL") != NULL || strstr(resp, "ERROR") != NULL || strstr(resp, "link is not valid") != NULL) {
+                printf("[ESP8266] CIPSEND %d/%u rejected: '%s'\r\n", link_id, len, resp);
+                return false;
+            }
             osDelay(2);
         }
+        printf("[ESP8266] CIPSEND %d/%u no SEND OK: '%s'\r\n", link_id, len, resp);
+        return false;
     }
+    printf("[ESP8266] CIPSEND %d/%u no prompt\r\n", link_id, len);
     return false;
 }
 
@@ -396,22 +405,45 @@ bool ESP8266_SendTCPDataChunked(uint8_t link_id, const uint8_t* data, uint32_t l
     uint32_t offset = 0;
     while (offset < len) {
         uint16_t thisChunk = (uint16_t)((len - offset > chunkSize) ? chunkSize : (len - offset));
-        if (!ESP8266_SendTCPData(link_id, data + offset, thisChunk)) {
+        // One retry: a missed '>' or a late SEND OK is recoverable, and without it a
+        // single dropped transaction truncates the whole page.
+        if (!ESP8266_SendTCPData(link_id, data + offset, thisChunk) &&
+            !ESP8266_SendTCPData(link_id, data + offset, thisChunk)) {
             return false;
         }
         offset += thisChunk;
         if (offset < len) {
-            osDelay(10);
+            // The module needs to finish draining one CIPSEND before it will accept
+            // the next; at 10 ms the second chunk of a page reliably failed, leaving
+            // exactly the first chunk delivered.
+                osDelay(200);
         }
     }
     return true;
 }
 
-// Close connection
+// Close connection. Retried and logged: if this silently fails the module keeps
+// the slot allocated, and after five page loads its server refuses new clients
+// (which looks like the network dropping out, not like a close failing).
 bool ESP8266_CloseConnection(uint8_t link_id) {
     char cmd[32];
+    char resp[96];
     snprintf(cmd, sizeof(cmd), "AT+CIPCLOSE=%d", link_id);
-    return ESP8266_SendCommand(cmd, "OK", 1000);
+
+    for (int attempt = 0; attempt < 3; attempt++) {
+        resp[0] = '\0';
+        if (ESP8266_SendCommandResponse(cmd, resp, sizeof(resp), 400)) {
+            return true;
+        }
+        // "link is not valid" means the peer already closed it - the slot is free,
+        // which is the outcome we wanted.
+        if (strstr(resp, "link is not valid") != NULL || strstr(resp, "CLOSED") != NULL) {
+            return true;
+        }
+        osDelay(30);
+    }
+    printf("[ESP8266] CIPCLOSE %d failed: '%s'\r\n", link_id, resp);
+    return false;
 }
 
 // Process incoming asynchronous packets (+IPD)
@@ -481,8 +513,30 @@ void ESP8266_Process(void) {
                 if (readCount == pktLen && g_PacketCallback) {
                     g_PacketCallback(link_id, s_packetData, pktLen);
                 }
+            } else if (pktLen > 1024) {
+                // Oversized frame: drop its payload rather than leaving it in the
+                // ring, which would stall every packet that follows.
+                uint16_t dropped = 0;
+                uint32_t tStart = HAL_GetTick();
+                while (dropped < pktLen && (HAL_GetTick() - tStart < 2000)) {
+                    PollUARTRegister();
+                    while (RxReadByte(&b) && dropped < pktLen) dropped++;
+                    if (dropped < pktLen) osDelay(2);
+                }
             }
             return;
+        }
+    }
+
+    // No +IPD header in the buffer. Everything here is status text ("SEND OK",
+    // "0,CLOSED", AT echoes...), which nothing else consumes. Without draining
+    // it the 2048-byte ring fills up, RxCallback silently drops new bytes and the
+    // server stops answering - which looked like the module losing connections.
+    // Keep the last 4 bytes so a header split across reads survives.
+    if (avail > 4) {
+        while (RxAvailable() > 4) {
+            uint8_t dummy;
+            if (!RxReadByte(&dummy)) break;
         }
     }
 }
@@ -507,6 +561,23 @@ static void SetUARTBaudAndSwap(uint32_t baud, bool swap) {
     osDelay(50);
 }
 
+// Puts the module and the STM32 UART back at 115200 from whatever speed they are
+// currently at. Probes each candidate so a failed speed change cannot leave the
+// link stranded: AT+UART_CUR does not persist, but a stranded boot would still
+// need the matching probe entry below.
+static void ForceModuleBaud115200(bool swap) {
+    static const uint32_t candidates[] = { 921600, 460800, 115200 };
+    for (int i = 0; i < 3; i++) {
+        SetUARTBaudAndSwap(candidates[i], swap);
+        if (ESP8266_SendCommand("AT", "OK", 300)) {
+            ESP8266_SendCommand("AT+UART_CUR=115200,8,1,0,0", "OK", 500);
+            break;
+        }
+    }
+    SetUARTBaudAndSwap(115200, swap);
+    osDelay(50);
+}
+
 // Master Initialization
 bool ESP8266_Init(UART_HandleTypeDef* huart) {
     g_hUart = huart;
@@ -516,8 +587,11 @@ bool ESP8266_Init(UART_HandleTypeDef* huart) {
 
     printf("[ESP8266] Initializing ESP8266 Module on USART6...\r\n");
 
-    // Probing pin orientations (Standard vs Swapped) and baud rates (115200, 9600, 57600, 74880)
-    uint32_t testBauds[] = {115200, 9600, 57600, 74880};
+    // Probing pin orientations (Standard vs Swapped) and baud rates. The two
+    // fast rates are only needed as a recovery path: if an earlier speed change
+    // succeeded on the module but the UART reset, that is where it will be.
+    uint32_t testBauds[] = {115200, 921600, 460800, 9600, 57600, 74880};
+    const int numTestBauds = (int)(sizeof(testBauds) / sizeof(testBauds[0]));
     bool syncOk = false;
     uint32_t activeBaud = 115200;
     bool activeSwap = false;
@@ -526,7 +600,7 @@ bool ESP8266_Init(UART_HandleTypeDef* huart) {
         bool isSwapped = (swap == 1);
         printf("[ESP8266] Testing %s pin configuration...\r\n", isSwapped ? "SWAPPED (TX=PC7, RX=PC6)" : "STANDARD (TX=PC6, RX=PC7)");
 
-        for (int b = 0; b < 4 && !syncOk; b++) {
+        for (int b = 0; b < numTestBauds && !syncOk; b++) {
             uint32_t currentTestBaud = testBauds[b];
             printf("[ESP8266] Probing AT at %lu baud (%s) [RxTotal: %lu]...\r\n", currentTestBaud, isSwapped ? "swapped" : "std", g_ESP_RxByteCount);
             SetUARTBaudAndSwap(currentTestBaud, isSwapped);
@@ -569,6 +643,43 @@ bool ESP8266_Init(UART_HandleTypeDef* huart) {
         ESP8266_SendCommand("AT+UART_CUR=115200,8,1,0,0", "OK", 1000);
         SetUARTBaudAndSwap(115200, activeSwap);
         osDelay(100);
+    }
+
+    // Raise the link speed. In polled mode the AT layer costs ~10.8 us per byte
+    // at 921600 against ~87 us at 115200, because TxByte spins on TXE, so the
+    // same dashboard traffic becomes 8x cheaper in both wall time and CPU. The
+    // dashboards alone need this; FSK streaming is happy at 115200.
+    // 460800 is tried first: at 921600 the module's UART receive buffer can be
+    // overrun during a multi-KB page transfer (there is no RTS/CTS on this shield),
+    // which shows up as intermittently truncated pages. 460800 still gives ~46 KB/s,
+    // comfortably more than a dashboard needs. 921600 remains as a fallback claim so
+    // the ladder is honest about what was negotiated.
+    static const uint32_t fastBauds[] = { 460800, 921600 };
+    for (int b = 0; b < 2; b++) {
+        char bcmd[48];
+        char bresp[64] = {0};
+        snprintf(bcmd, sizeof(bcmd), "AT+UART_CUR=%lu,8,1,0,0", (unsigned long)fastBauds[b]);
+
+        if (!ESP8266_SendCommand(bcmd, "OK", 1000)) {
+            printf("[ESP8266] %lu baud rejected by module\r\n", (unsigned long)fastBauds[b]);
+            continue;
+        }
+        SetUARTBaudAndSwap(fastBauds[b], activeSwap);
+
+        bool confirmed = false;
+        for (int t = 0; t < 3 && !confirmed; t++) {
+            bresp[0] = '\0';
+            confirmed = ESP8266_SendCommandResponse("AT", bresp, sizeof(bresp), 500);
+            if (!confirmed) osDelay(30);
+        }
+
+        if (confirmed) {
+            printf("[ESP8266] Link speed: %lu baud\r\n", (unsigned long)fastBauds[b]);
+            break;
+        }
+
+        printf("[ESP8266] %lu baud did not confirm, reverting to 115200\r\n", (unsigned long)fastBauds[b]);
+        ForceModuleBaud115200(activeSwap);
     }
 
     printf("[ESP8266] AT Communication OK\r\n");

@@ -1,0 +1,1304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>M5 Audio Console - Final Standalone</title>
+    <style>
+        :root {
+            /* --- THEME DEFINITIONS --- */
+            
+            /* DARK (Default) */
+            --bg-color: #1a1a1a;
+            --panel-bg: #222;
+            --text-color: #e0e0e0;
+            --accent-color: #333;
+            --border-color: #444;
+            
+            /* Tape Colors */
+            --tape-body: #222;
+            --tape-label: #eee;
+            --tape-text: #333;
+            --tape-band: #c0392b;
+            --tape-pack: #1e1613;
+            --tape-hub: #e8e8e6;
+            --tape-clip: #cfd2d6;
+            --tape-ink-soft: #6b6f78;
+            
+            /* LED Colors */
+            --led-off: #2a2a2a;
+            --counter-bg: #111;
+            --counter-on: #ff1744;  /* Red LED */
+            --counter-off: #4a040f; /* Dark Red dimmed */
+            
+            --font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        [data-theme="light"] {
+            --bg-color: #f0f2f5;
+            --panel-bg: #e0e0e0;
+            --text-color: #333;
+            --accent-color: #ccc;
+            --border-color: #bbb;
+            
+            --tape-body: #ddd;
+            --tape-label: #fff;
+            --tape-text: #333;
+            --tape-band: #b8452f;
+            --tape-pack: #2a1f1a;
+            --tape-hub: #ffffff;
+            --tape-clip: #9fa3a8;
+            --tape-ink-soft: #8d8a83;
+            
+            --led-off: #ccc;
+            --counter-bg: #333;
+            --counter-on: #cc0000;
+            --counter-off: #552222;
+        }
+
+        [data-theme="blue"] {
+            --bg-color: #021019;
+            --panel-bg: #051e30;
+            --text-color: #4fc3f7;
+            --accent-color: #082840;
+            --border-color: #0d47a1;
+            
+            --tape-body: #0d1b2a;
+            --tape-label: #1565c0;
+            --tape-text: #fff;
+            --tape-band: #00a3c4;
+            --tape-pack: #1c1512;
+            --tape-hub: #dff4ff;
+            --tape-clip: #9ad7ee;
+            --tape-ink-soft: #5fa8cc;
+
+            --led-off: #082840;
+            --counter-bg: #001020;
+            --counter-on: #00e5ff;
+            --counter-off: #003b42;
+        }
+
+        [data-theme="green"] {
+            --bg-color: #051405;
+            --panel-bg: #0c260c;
+            --text-color: #4caf50;
+            --accent-color: #1b5e20;
+            --border-color: #2e7d32;
+            
+            --tape-body: #0a1a0a;
+            --tape-label: #1b5e20;
+            --tape-text: #00ff00;
+            --tape-band: #1f8a3c;
+            --tape-pack: #1c1512;
+            --tape-hub: #e6ffe8;
+            --tape-clip: #a9e6ad;
+            --tape-ink-soft: #5da864;
+            
+            --led-off: #1b5e20;
+            --counter-bg: #000;
+            --counter-on: #00e676;
+            --counter-off: #003300;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: var(--font-family);
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            transition: all 0.3s ease;
+            overflow: hidden; 
+        }
+
+        /* Top Control Bar */
+        .toolbar {
+            background-color: var(--panel-bg);
+            padding: 10px 20px;
+            border-bottom: 1px solid var(--border-color);
+            display: flex;
+            gap: 15px;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+            z-index: 100;
+        }
+
+        .control-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        label {
+            font-size: 0.75rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            opacity: 0.7;
+        }
+
+        select, input[type="text"] {
+            background: var(--bg-color);
+            color: var(--text-color);
+            border: 1px solid var(--border-color);
+            padding: 6px 10px;
+            border-radius: 4px;
+            font-family: inherit;
+            font-size: 0.9rem;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+        select:hover, input:hover { border-color: var(--text-color); }
+        input[type="text"] { width: 120px; text-align: center; }
+        
+        input[type="checkbox"] {
+            width: 16px;
+            height: 16px;
+            cursor: pointer;
+            accent-color: var(--text-color);
+        }
+
+        button {
+            background: var(--accent-color);
+            color: var(--text-color);
+            border: 1px solid var(--border-color);
+            padding: 6px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: bold;
+            font-size: 0.85rem;
+            transition: all 0.2s;
+        }
+        button:hover { 
+            filter: brightness(1.2); 
+            transform: translateY(-1px);
+        }
+        button:active { transform: translateY(0); }
+
+        /* About link - opens the on-device /about page in a new tab */
+        .about-link {
+            display: inline-block;
+            background: var(--accent-color);
+            color: var(--text-color);
+            border: 1px solid var(--border-color);
+            padding: 6px 20px;
+            border-radius: 4px;
+            text-decoration: none;
+            font-weight: bold;
+            font-size: 0.85rem;
+            transition: all 0.2s;
+        }
+        .about-link:hover {
+            filter: brightness(1.2);
+            transform: translateY(-1px);
+        }
+        .about-link:active { transform: translateY(0); }
+        button.active {
+            background: #2e7d32;
+            color: #fff;
+            border-color: #2e7d32;
+        }
+
+        /* Status Dot */
+        .status-light {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background-color: #444;
+            margin-left: 10px;
+            box-shadow: inset 0 1px 2px rgba(0,0,0,0.5);
+            transition: all 0.3s;
+        }
+        .status-light.connected { background-color: #00e676; box-shadow: 0 0 8px #00e676; }
+        .status-light.error { background-color: #ff1744; box-shadow: 0 0 8px #ff1744; }
+
+        /* Canvas Area */
+        .meter-stage {
+            flex: 1;
+            position: relative;
+            width: 100%;
+            height: 100%;
+            background: radial-gradient(circle at center, #333, #000);
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        .overlay-fps {
+            position: absolute;
+            bottom: 10px;
+            right: 10px;
+            font-family: monospace;
+            font-size: 0.7rem;
+            opacity: 0.3;
+            pointer-events: none;
+            color: #fff;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="toolbar">
+        <div class="control-group">
+            <label>Connection</label>
+            <input type="text" id="ipAddress" placeholder="IP Address">
+            <button onclick="toggleConnection()" id="connectBtn">CONNECT</button>
+            <div class="status-light" id="statusIndicator"></div>
+        </div>
+
+        <div class="control-group">
+            <label>Transport</label>
+            <select id="tapeSpeed" onchange="setTransport(this.value)">
+                <option value="1" selected>Play - 1x</option>
+                <option value="2">Play - 2x</option>
+                <option value="ff">FF &#187;</option>
+                <option value="rew">&#171; REW</option>
+            </select>
+        </div>
+
+        <div class="control-group">
+            <label>Gain</label>
+            <select id="gain">
+                <option value="0.5">0.5x</option>
+                <option value="1.0">1.0x</option>
+                <option value="2.0">2.0x</option>
+                <option value="4.0" selected>4.0x</option>
+                <option value="8.0">8.0x</option>
+                <option value="12.0">12.0x</option>
+            </select>
+        </div>
+
+        <div class="control-group">
+            <label>Decay</label>
+            <select id="decay">
+                <option value="15.0">Fast</option>
+                <option value="8.0" selected>Normal</option>
+                <option value="4.0">Slow</option>
+                <option value="2.0">Fluid</option>
+            </select>
+        </div>
+
+        <div class="control-group">
+            <label title="Add random variation to channels">Stereo Sim</label>
+            <input type="checkbox" id="stereoSim" checked>
+            <select id="noiseAmt">
+                <option value="0.10">10%</option>
+                <option value="0.20" selected>20%</option>
+                <option value="0.30">30%</option>
+                <option value="0.40">40%</option>
+            </select>
+        </div>
+
+        <div class="control-group">
+            <label>Theme</label>
+            <select id="themeSelector">
+                <option value="dark">Studio Dark</option>
+                <option value="light">Vintage Light</option>
+                <option value="blue">Cyber Blue</option>
+                <option value="green">Matrix Green</option>
+            </select>
+        </div>
+        <div class="control-group">
+            <a class="about-link" id="aboutLink" href="/about" target="_blank" rel="noopener" onclick="syncAboutLink()" title="About this project &amp; endpoint index">ABOUT</a>
+        </div>
+    </div>
+
+    <div class="meter-stage" id="stage">
+        <canvas id="vuCanvas"></canvas>
+        <div class="overlay-fps">FPS: <span id="fps">--</span></div>
+    </div>
+
+    <script>
+        // --- SYSTEM CONFIG ---
+        const canvas = document.getElementById('vuCanvas');
+        const ctx = canvas.getContext('2d', { alpha: false });
+        const ipInput = document.getElementById('ipAddress');
+        // Point the About link at whichever host this page is talking to
+        function syncAboutLink() {
+            const link = document.getElementById('aboutLink');
+            const ip = (ipInput.value || '').trim() || window.location.hostname;
+            link.href = (window.location.protocol === 'file:' || ip !== window.location.hostname)
+                ? `http://${ip}/about`
+                : '/about';
+        }
+
+        const connectBtn = document.getElementById('connectBtn');
+        const statusLight = document.getElementById('statusIndicator');
+        const themeSelector = document.getElementById('themeSelector');
+        
+        // Stereo Sim Controls
+        const stereoSimCheck = document.getElementById('stereoSim');
+        const noiseAmtSelect = document.getElementById('noiseAmt');
+
+        // Audio State
+        let volL = 0;
+        let volR = 0;
+        let targetVolL = 0; 
+        let targetVolR = 0;
+
+        // Animation State
+        let isRunning = false; 
+        let isNetworkConnected = false;
+        let pollInterval = null;
+        let animFrame = null;
+        let lastTime = 0;
+        let frameCount = 0;
+        let lastFpsTime = 0;
+        
+        // Tape Mechanics
+        // Real numbers: a compact cassette runs at 4.7625 cm/s and a C90 side
+        // is 45:00, so each reel turns at omega = v / r (about 20-76 rpm).
+        const TAPE_V     = 0.4744;   // 4.7625 cm/s expressed in cassette-widths/s
+        const SIDE_SECS  = 45 * 60;
+        const WIND_SPEED = 30;
+        let tapeProgress  = 0.30;    // 0.0 to 1.0 along the side
+        let tapeDirection = 1;       // 1 = FWD, -1 = REV
+        let tapeSpeed     = 1;       // 1, 2 or WIND_SPEED
+        let tapeRotationL = 0;
+        let tapeRotationR = 0;
+        let tapeSpinL     = 0;
+        let tapeSpinR     = 0;
+        let tapeFlip      = 0;       // auto-reverse flip animation
+
+        const isLocal = window.location.protocol === 'file:';
+        if (!isLocal) {
+            ipInput.value = window.location.hostname;
+        } else {
+            ipInput.value = "192.168.1.57";
+        }
+
+        // --- INITIALIZATION ---
+        window.onload = () => {
+            resizeCanvas();
+            if (!isLocal) connect(); 
+        };
+
+        themeSelector.addEventListener('change', (e) => {
+            document.documentElement.setAttribute('data-theme', e.target.value);
+            cassKey = '';             // cassette colours changed: repaint layers
+            if (!isRunning) draw();
+        });
+        window.addEventListener('resize', resizeCanvas);
+
+        function resizeCanvas() {
+            const stage = document.getElementById('stage');
+            const dpr = window.devicePixelRatio || 1;
+            cassDpr = dpr;
+            cassKey = '';                 // force the static layers to rebuild
+            canvas.width = stage.clientWidth * dpr;
+            canvas.height = stage.clientHeight * dpr;
+            ctx.scale(dpr, dpr);
+            if (!isRunning) draw();
+        }
+
+        // Transport: play at 1x / 2x, or wind. Winding sets the direction, the
+        // way the FF and REW keys do on a real deck.
+        function setTransport(v) {
+            if (v === 'ff')       { tapeSpeed = WIND_SPEED; tapeDirection =  1; }
+            else if (v === 'rew') { tapeSpeed = WIND_SPEED; tapeDirection = -1; }
+            else                  { tapeSpeed = parseFloat(v); }
+            requestDraw();
+        }
+
+        // --- CONNECTION LOGIC ---
+        function toggleConnection() {
+            if (isNetworkConnected) disconnect();
+            else connect();
+        }
+
+        function connect() {
+            let ip = ipInput.value.trim();
+            if(!ip) ip = window.location.hostname;
+            
+            connectBtn.innerText = "DISCONNECT";
+            connectBtn.classList.add("active");
+            isNetworkConnected = true;
+            statusLight.className = "status-light connected";
+
+            let url = (ip === window.location.hostname && !isLocal) ? '/data' : `http://${ip}/data`;
+
+            // --- DATA POLLER ---
+            // Each frame is an independent short request, so the single-connection
+            // WebServer is never monopolised: pages load instantly and more than
+            // one tab can poll at the same time. Only one request is ever in
+            // flight, so a slow reply can never stack up sockets.
+            const pollOnce = () => {
+                if (!isNetworkConnected) return;
+                const abortCtl = new AbortController();
+                const abortId = setTimeout(() => abortCtl.abort(), 2000);
+                let retryMs = 10;   // response time + this = the frame period
+                fetch(url, { cache: 'no-store', signal: abortCtl.signal })
+                    .then(r => r.json())
+                    .then(json => processData(json.data))
+                    .catch(e => {
+                        console.error(e);
+                        statusLight.className = "status-light error";
+                        retryMs = 250;
+                    })
+                    .finally(() => {
+                        clearTimeout(abortId);
+                        if (isNetworkConnected) pollInterval = setTimeout(pollOnce, retryMs);
+                    });
+            };
+            pollInterval = setTimeout(pollOnce, 0);
+
+            startLoop();
+        }
+
+        function disconnect() {
+            clearInterval(pollInterval);
+            isNetworkConnected = false;
+            connectBtn.innerText = "CONNECT";
+            connectBtn.classList.remove("active");
+            statusLight.className = "status-light";
+            stopLoop();
+            targetVolL = 0; targetVolR = 0;
+            requestDraw();
+        }
+
+        function startLoop() {
+            if (!isRunning) {
+                isRunning = true;
+                lastTime = performance.now();
+                animFrame = requestAnimationFrame(loop);
+            }
+        }
+
+        function stopLoop() {
+            isRunning = false;
+            cancelAnimationFrame(animFrame);
+        }
+
+        function processData(data) {
+            let maxVal = 0;
+            for (let v of data) {
+                if (Math.abs(v) > maxVal) maxVal = Math.abs(v);
+            }
+            
+            const gain = parseFloat(document.getElementById('gain').value);
+            let baseVol = (maxVal * gain) / 18000;
+
+            if (stereoSimCheck.checked) {
+                const noise = parseFloat(noiseAmtSelect.value);
+                const jitterL = (Math.random() - 0.5) * 2.0 * noise * baseVol; 
+                const jitterR = (Math.random() - 0.5) * 2.0 * noise * baseVol;
+                
+                targetVolL = baseVol + jitterL;
+                targetVolR = baseVol + jitterR;
+            } else {
+                targetVolL = baseVol;
+                targetVolR = baseVol;
+            }
+
+            targetVolL = Math.max(0, Math.min(1.2, targetVolL));
+            targetVolR = Math.max(0, Math.min(1.2, targetVolR));
+            
+            statusLight.className = "status-light connected";
+        }
+
+        // --- ANIMATION LOOP ---
+        function loop(timestamp) {
+            if (!isRunning) return;
+            const dt = (timestamp - lastTime) / 1000;
+            lastTime = timestamp;
+
+            // FPS
+            frameCount++;
+            if (timestamp - lastFpsTime >= 1000) {
+                document.getElementById('fps').innerText = frameCount;
+                frameCount = 0;
+                lastFpsTime = timestamp;
+            }
+
+            // Meter Physics
+            const decaySpeed = parseFloat(document.getElementById('decay').value);
+            if (targetVolL > volL) volL += (targetVolL - volL) * decaySpeed * dt;
+            else volL += (targetVolL - volL) * (decaySpeed * 0.6) * dt;
+            
+            if (targetVolR > volR) volR += (targetVolR - volR) * decaySpeed * dt;
+            else volR += (targetVolR - volR) * (decaySpeed * 0.6) * dt;
+
+            // Tape Mechanics: omega = v / r, so the take-up reel slows as its
+            // pack grows. At 1x a C90 side takes the full 45:00.
+            const pack = packRadii();
+            tapeSpinL = (TAPE_V / pack.rL) * dt * tapeSpeed;
+            tapeSpinR = (TAPE_V / pack.rR) * dt * tapeSpeed;
+            tapeRotationL -= tapeSpinL;
+            tapeRotationR -= tapeSpinR;
+
+            tapeProgress += (tapeDirection * dt * tapeSpeed) / SIDE_SECS;
+            if (tapeProgress >= 1.0) { tapeProgress = 1.0; tapeDirection = -1; tapeFlip = 0.001; }
+            if (tapeProgress <= 0.0) { tapeProgress = 0.0; tapeDirection =  1; tapeFlip = 0.001; }
+
+            if (tapeFlip > 0) { tapeFlip += dt * 2.2; if (tapeFlip >= 1) tapeFlip = 0; }
+
+            draw();
+            animFrame = requestAnimationFrame(loop);
+        }
+
+        function requestDraw() { if (!isRunning) draw(); }
+
+        // --- RENDERING ---
+        function draw() {
+            const stage = document.getElementById('stage');
+            const w = stage.clientWidth;
+            const h = stage.clientHeight;
+            if (w <= 0 || h <= 0) return;
+
+            // Background
+            const bgGrad = ctx.createRadialGradient(w/2, h/2, h*0.2, w/2, h/2, w);
+            bgGrad.addColorStop(0, "#222");
+            bgGrad.addColorStop(1, "#000");
+            ctx.fillStyle = bgGrad;
+            ctx.fillRect(0, 0, w, h);
+
+            // Layout
+            const vuWidth = w * 0.06;
+            const C = cassetteLayout(w, h);
+
+            // Draw Meters
+            drawVerticalMeter(w * 0.08, h * 0.1, vuWidth, h * 0.8, volL, "L");
+            drawVerticalMeter(w * 0.92 - vuWidth, h * 0.1, vuWidth, h * 0.8, volR, "R");
+
+            // Draw Cassette (auto-reverse flips it through its vertical axis)
+            ctx.save();
+            if (tapeFlip > 0) {
+                const k = Math.abs(Math.cos(tapeFlip * Math.PI));
+                ctx.translate(C.cx, C.cy);
+                ctx.scale(1, Math.max(0.02, k));
+                ctx.translate(-C.cx, -C.cy);
+                ctx.globalAlpha = 0.35 + 0.65 * k;
+            }
+            drawCassette(C, w, h);
+            ctx.restore();
+
+            // --- DRAW 4-DIGIT COUNTER ABOVE CASSETTE ---
+            const counterW = C.cw * 0.30;
+            const counterH = C.cw * 0.080;
+            const counterX = C.cx - counterW / 2;
+            const counterY = C.y0 - counterH - C.cw * 0.052;
+
+            const counterVal = Math.floor(tapeProgress * 9999);
+            drawDigitalCounter(counterX, counterY, counterW, counterH, counterVal);
+        }
+
+        // --- COMPONENT: VERTICAL VU METER ---
+        function drawVerticalMeter(x, y, w, h, val, label) {
+            const segments = 30;
+            const gap = h * 0.01;
+            const segHeight = (h - (segments * gap)) / segments;
+            
+            const styles = getComputedStyle(document.body);
+            const cOff = styles.getPropertyValue('--led-off').trim();
+            
+            ctx.save();
+            ctx.fillStyle = "rgba(0,0,0,0.5)";
+            ctx.fillRect(x - 5, y - 5, w + 10, h + 10);
+            
+            for (let i = 0; i < segments; i++) {
+                const pct = i / (segments - 1);
+                const segY = (y + h) - (i * (segHeight + gap)) - segHeight;
+                let active = val >= pct;
+                let color = cOff;
+
+                if (active) {
+                    if (pct < 0.6) color = "#00e676"; 
+                    else if (pct < 0.85) color = "#ffea00"; 
+                    else color = "#ff1744"; 
+                }
+
+                ctx.fillStyle = color;
+                if(active) {
+                    ctx.shadowBlur = 10;
+                    ctx.shadowColor = color;
+                } else {
+                    ctx.shadowBlur = 0;
+                }
+                ctx.fillRect(x, segY, w, segHeight);
+            }
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = "#888";
+            ctx.font = "bold 14px sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText(label, x + w/2, y + h + 20);
+            ctx.restore();
+        }
+
+        // ================ CASSETTE (IEC 60094-7, 100.4 x 63.8 mm) ============
+        // Every dimension is a fraction of the cassette WIDTH, so the drawing is
+        // correct at any size. The shell, label and window glass are painted once
+        // into offscreen canvases; only the tape packs and hubs animate.
+        const CAS_H       = 0.6355;   // 63.8 / 100.4
+        const CAS_CORNER  = 0.016;
+        const CAS_LAB     = { x0:0.028, y0:0.028, x1:0.972, y1:0.462, r:0.006 };
+        const CAS_WIN     = { w:0.730, h:0.300, cy:0.298, r:0.052 };
+        const CAS_HUB_DX  = 0.2116;   // 21.25 mm between hub centres / 2
+        const CAS_BORE    = 0.0593;   // 12 mm bore
+        const CAS_HUBOUT  = 0.0712;   // hub including teeth
+        const CAS_PACKMAX = 0.2291;   // C90 pack radius at the rim, 23.0 mm
+        const CAS_HEAD    = { w:0.128, y0:0.548 };
+
+        let cassBack = null, cassFront = null;
+        let cassBackBox = null, cassFrontBox = null;
+        let packSprite = null, grainPattern = null;
+        let cassKey = '';
+        let cassDpr = 1;
+        let grainSeed = 20261116;
+
+        const grainRnd = () => (grainSeed = (grainSeed * 16807) % 2147483647) / 2147483647;
+        const shade = (c, a) => adjustColor(c, a);
+
+        function cassetteLayout(w, h) {
+            const topPad = h * 0.185, botPad = h * 0.070;
+            const availH = Math.max(60, h - topPad - botPad);
+            const availW = w * 0.62;
+            let cw = availW, ch = cw * CAS_H;
+            if (ch > availH) { ch = availH; cw = ch / CAS_H; }
+            const cx = w / 2;
+            const cy = topPad + availH / 2;
+            return { cw: cw, ch: ch, cx: cx, cy: cy, x0: cx - cw / 2, y0: cy - ch / 2 };
+        }
+
+        function cassWindow(C) {
+            return {
+                x: C.cx - C.cw * CAS_WIN.w / 2,
+                y: C.y0 + C.cw * (CAS_WIN.cy - CAS_WIN.h / 2),
+                w: C.cw * CAS_WIN.w,
+                h: C.cw * CAS_WIN.h,
+                r: C.cw * CAS_WIN.r
+            };
+        }
+
+        // Tape is a fixed volume: as one pack empties the other fills.
+        function packRadii() {
+            const a0 = CAS_BORE * CAS_BORE;
+            const am = CAS_PACKMAX * CAS_PACKMAX - a0;
+            return {
+                rL: Math.sqrt(a0 + am * (1 - tapeProgress)),
+                rR: Math.sqrt(a0 + am * tapeProgress)
+            };
+        }
+
+        function cassTheme() {
+            const cs = getComputedStyle(document.documentElement);
+            const g = function (n) { return cs.getPropertyValue(n).trim(); };
+            return {
+                shell:   g('--tape-body'),
+                label:   g('--tape-label'),
+                ink:     g('--tape-text'),
+                band:    g('--tape-band'),
+                pack:    g('--tape-pack'),
+                hub:     g('--tape-hub'),
+                clip:    g('--tape-clip'),
+                inkSoft: g('--tape-ink-soft')
+            };
+        }
+
+        // A wound pack is a dark cylinder: fine windings, a light-catching rim
+        // and a specular sweep across the upper left.
+        function buildPackSprite(T) {
+            const R = 220, n = R * 2;
+            const c = document.createElement('canvas');
+            c.width = c.height = n;
+            const g = c.getContext('2d');
+
+            const base = g.createRadialGradient(R * 0.80, R * 0.78, R * 0.10, R, R, R);
+            base.addColorStop(0.00, shade(T.pack, -6));
+            base.addColorStop(0.45, T.pack);
+            base.addColorStop(1.00, shade(T.pack, -26));
+            g.fillStyle = base;
+            g.beginPath(); g.arc(R, R, R, 0, Math.PI * 2); g.fill();
+
+            let r = R * 0.255, step = 2.6, k = 0;
+            while (r < R - 2) {
+                g.beginPath(); g.arc(R, R, r, 0, Math.PI * 2);
+                g.strokeStyle = (k % 2) ? 'rgba(255,232,205,.075)' : 'rgba(0,0,0,.20)';
+                g.lineWidth = 1.15;
+                g.stroke();
+                r += step; step *= 0.995; k++;
+            }
+
+            g.save();
+            g.beginPath(); g.arc(R, R, R, 0, Math.PI * 2); g.clip();
+            const spec = g.createRadialGradient(R * 0.55, R * 0.45, R * 0.05, R * 0.60, R * 0.55, R * 1.05);
+            spec.addColorStop(0.00, 'rgba(255,238,218,.26)');
+            spec.addColorStop(0.35, 'rgba(255,238,218,.06)');
+            spec.addColorStop(1.00, 'rgba(0,0,0,0)');
+            g.fillStyle = spec;
+            g.fillRect(0, 0, n, n);
+            const dark = g.createRadialGradient(R * 1.25, R * 1.30, R * 0.10, R * 1.05, R * 1.10, R * 0.95);
+            dark.addColorStop(0, 'rgba(0,0,0,.34)');
+            dark.addColorStop(1, 'rgba(0,0,0,0)');
+            g.fillStyle = dark;
+            g.fillRect(0, 0, n, n);
+            g.restore();
+
+            g.beginPath(); g.arc(R, R, R - 1.5, 0, Math.PI * 2);
+            g.strokeStyle = 'rgba(255,228,200,.42)'; g.lineWidth = 2.4; g.stroke();
+            g.beginPath(); g.arc(R, R, R - 4, 0, Math.PI * 2);
+            g.strokeStyle = 'rgba(0,0,0,.35)'; g.lineWidth = 2.0; g.stroke();
+
+            packSprite = c;
+        }
+
+        function buildGrain() {
+            const n = 128;
+            const c = document.createElement('canvas');
+            c.width = c.height = n;
+            const g = c.getContext('2d');
+            const img = g.createImageData(n, n);
+            grainSeed = 20261116;
+            for (let i = 0; i < n * n; i++) {
+                const v = grainRnd();
+                const base = v > 0.5 ? 255 : 0;
+                img.data[i * 4 + 0] = base;
+                img.data[i * 4 + 1] = base;
+                img.data[i * 4 + 2] = base;
+                img.data[i * 4 + 3] = Math.round(Math.abs(v - 0.5) * 2 * 38);
+            }
+            g.putImageData(img, 0, 0);
+            grainPattern = ctx.createPattern(c, 'repeat');
+        }
+
+        function shellPath(g, x0, y0, cw, ch, r) {
+            g.beginPath();
+            g.moveTo(x0 + r, y0);
+            g.lineTo(x0 + cw - r, y0);
+            g.quadraticCurveTo(x0 + cw, y0, x0 + cw, y0 + r);
+            g.lineTo(x0 + cw, y0 + ch - r * 2.2);
+            g.quadraticCurveTo(x0 + cw, y0 + ch, x0 + cw - r * 2.2, y0 + ch);
+            g.lineTo(x0 + r * 2.2, y0 + ch);
+            g.quadraticCurveTo(x0, y0 + ch, x0, y0 + ch - r * 2.2);
+            g.lineTo(x0, y0 + r);
+            g.quadraticCurveTo(x0, y0, x0 + r, y0);
+            g.closePath();
+        }
+
+        function ensureCaches(w, h) {
+            const theme = document.documentElement.getAttribute('data-theme') || 'dark';
+            const key = w + 'x' + h + '|' + cassDpr + '|' + theme;
+            if (cassKey === key && cassBack && cassFront) return;
+            cassKey = key;
+            const C = cassetteLayout(w, h);
+            const T = cassTheme();
+            buildPackSprite(T);
+            buildGrain();
+            buildCassetteCaches(C, T);
+        }
+
+        function buildCassetteCaches(C, T) {
+            const dpr = cassDpr, u = C.cw;
+            const pad = u * 0.09;
+            cassBackBox = { x: C.x0 - pad, y: C.y0 - pad, w: C.cw + pad * 2, h: C.ch + pad * 2 };
+            cassBack = document.createElement('canvas');
+            cassBack.width  = Math.ceil(cassBackBox.w * dpr);
+            cassBack.height = Math.ceil(cassBackBox.h * dpr);
+            const g = cassBack.getContext('2d');
+            g.setTransform(dpr, 0, 0, dpr, 0, 0);
+            g.translate(-cassBackBox.x, -cassBackBox.y);
+
+            drawShell(g, C, T);
+            drawCassLabel(g, C, T);
+
+            const wr = cassWindow(C);
+            const fp = u * 0.012;
+            cassFrontBox = { x: wr.x - fp, y: wr.y - fp, w: wr.w + fp * 2, h: wr.h + fp * 2 };
+            cassFront = document.createElement('canvas');
+            cassFront.width  = Math.ceil(cassFrontBox.w * dpr);
+            cassFront.height = Math.ceil(cassFrontBox.h * dpr);
+            const f = cassFront.getContext('2d');
+            f.setTransform(dpr, 0, 0, dpr, 0, 0);
+            f.translate(-cassFrontBox.x, -cassFrontBox.y);
+            drawCassGlass(f, C);
+        }
+
+        // ------------------------------------------------------------- shell
+        function drawShell(g, C, T) {
+            const u = C.cw, x0 = C.x0, y0 = C.y0, cw = C.cw, ch = C.ch;
+
+            g.save();
+            g.shadowColor = 'rgba(0,0,0,.62)';
+            g.shadowBlur = u * 0.055;
+            g.shadowOffsetY = u * 0.020;
+            g.fillStyle = T.shell;
+            shellPath(g, x0, y0, cw, ch, u * CAS_CORNER);
+            g.fill();
+            g.restore();
+
+            g.save();
+            shellPath(g, x0, y0, cw, ch, u * CAS_CORNER);
+            g.clip();
+
+            const v = g.createLinearGradient(0, y0, 0, y0 + ch);
+            v.addColorStop(0.00, shade(T.shell, 40));
+            v.addColorStop(0.05, shade(T.shell, 12));
+            v.addColorStop(0.55, T.shell);
+            v.addColorStop(0.92, shade(T.shell, -12));
+            v.addColorStop(1.00, shade(T.shell, -34));
+            g.fillStyle = v;
+            g.fillRect(x0, y0, cw, ch);
+
+            const hs = g.createLinearGradient(x0, 0, x0 + cw, 0);
+            hs.addColorStop(0.00, 'rgba(0,0,0,.24)');
+            hs.addColorStop(0.10, 'rgba(255,255,255,.06)');
+            hs.addColorStop(0.50, 'rgba(255,255,255,0)');
+            hs.addColorStop(0.90, 'rgba(255,255,255,.05)');
+            hs.addColorStop(1.00, 'rgba(0,0,0,.26)');
+            g.fillStyle = hs;
+            g.fillRect(x0, y0, cw, ch);
+
+            if (grainPattern) {
+                g.globalAlpha = 0.85;
+                g.fillStyle = grainPattern;
+                g.fillRect(x0, y0, cw, ch);
+                g.globalAlpha = 1;
+            }
+
+            // moulded grip ribs on the end cheeks
+            g.strokeStyle = 'rgba(255,255,255,.05)';
+            g.lineWidth = Math.max(0.8, u * 0.0022);
+            for (let i = 0; i < 4; i++) {
+                const dx = u * (0.012 + i * 0.0055);
+                g.beginPath();
+                g.moveTo(x0 + dx, y0 + ch * 0.60); g.lineTo(x0 + dx, y0 + ch * 0.90);
+                g.moveTo(x0 + cw - dx, y0 + ch * 0.60); g.lineTo(x0 + cw - dx, y0 + ch * 0.90);
+                g.stroke();
+            }
+
+            drawBottomMoulding(g, C, T);
+
+            // write-protect tabs on the top edge
+            for (let k = 0; k < 2; k++) {
+                const fx = 0.5 + (k === 0 ? -0.395 : 0.395);
+                const bx = x0 + u * fx - u * 0.030;
+                g.fillStyle = 'rgba(0,0,0,.35)';
+                roundedRect(g, bx, y0, u * 0.060, u * 0.026, u * 0.008); g.fill();
+                g.strokeStyle = 'rgba(255,255,255,.10)';
+                g.lineWidth = Math.max(0.7, u * 0.0018);
+                roundedRect(g, bx, y0 + u * 0.002, u * 0.060, u * 0.024, u * 0.008); g.stroke();
+            }
+            g.restore();
+
+            g.strokeStyle = 'rgba(255,255,255,.14)';
+            g.lineWidth = Math.max(1, u * 0.0032);
+            shellPath(g, x0 + 0.5, y0 + 0.5, cw - 1, ch - 1, u * CAS_CORNER); g.stroke();
+            g.strokeStyle = 'rgba(0,0,0,.55)';
+            g.lineWidth = Math.max(1, u * 0.0026);
+            shellPath(g, x0 + u * 0.004, y0 + u * 0.005, cw - u * 0.008, ch - u * 0.010, u * CAS_CORNER * 0.92); g.stroke();
+
+            // five screws at IEC positions
+            const pts = [
+                [x0 + u * 0.040, y0 + u * 0.040],
+                [x0 + u * 0.960, y0 + u * 0.040],
+                [x0 + u * 0.040, y0 + u * 0.596],
+                [x0 + u * 0.960, y0 + u * 0.596],
+                [C.cx,           y0 + u * 0.600]
+            ];
+            for (let i = 0; i < pts.length; i++) {
+                drawScrew(g, T, pts[i][0], pts[i][1], u * 0.0115);
+            }
+        }
+
+        function drawScrew(g, T, x, y, r) {
+            const grd = g.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.1, x, y, r);
+            grd.addColorStop(0, shade(T.shell, 90));
+            grd.addColorStop(1, shade(T.shell, 10));
+            g.fillStyle = grd;
+            g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+            g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = Math.max(0.6, r * 0.2); g.stroke();
+            g.strokeStyle = 'rgba(0,0,0,.55)'; g.lineWidth = Math.max(0.7, r * 0.26);
+            g.beginPath();
+            g.moveTo(x - r * 0.52, y - r * 0.13); g.lineTo(x + r * 0.52, y + r * 0.13);
+            g.moveTo(x + r * 0.13, y - r * 0.52); g.lineTo(x - r * 0.13, y + r * 0.52);
+            g.stroke();
+        }
+
+        function drawBottomMoulding(g, C, T) {
+            const u = C.cw, y0 = C.y0;
+            const hy = y0 + u * CAS_HEAD.y0;
+            const hw = u * CAS_HEAD.w;
+            const bot = y0 + u * CAS_H;
+
+            g.save();
+            g.beginPath();
+            g.moveTo(C.cx - hw * 0.5, hy);
+            g.lineTo(C.cx + hw * 0.5, hy);
+            g.lineTo(C.cx + hw * 0.66, bot);
+            g.lineTo(C.cx - hw * 0.66, bot);
+            g.closePath();
+            const hg = g.createLinearGradient(0, hy, 0, bot);
+            hg.addColorStop(0, '#050506');
+            hg.addColorStop(1, '#000000');
+            g.fillStyle = hg; g.fill();
+            g.strokeStyle = 'rgba(255,255,255,.12)';
+            g.lineWidth = Math.max(0.8, u * 0.0026); g.stroke();
+
+            const padW = hw * 0.30, padH = (bot - hy) * 0.66;
+            g.fillStyle = shade(T.shell, -30);
+            roundedRect(g, C.cx - padW / 2, hy + (bot - hy) * 0.10, padW, padH, u * 0.004); g.fill();
+            g.fillStyle = 'rgba(150,130,105,.30)';
+            roundedRect(g, C.cx - padW / 2 + u * 0.003, hy + (bot - hy) * 0.15, padW - u * 0.006, padH * 0.6, u * 0.003); g.fill();
+            g.restore();
+
+            for (let k = 0; k < 2; k++) {
+                const cxh = C.cx + u * (k === 0 ? -0.082 : 0.082);
+                const cyh = hy + (bot - hy) * 0.44;
+                g.fillStyle = '#040405';
+                g.beginPath(); g.arc(cxh, cyh, u * 0.017, 0, Math.PI * 2); g.fill();
+                g.strokeStyle = 'rgba(255,255,255,.10)';
+                g.lineWidth = Math.max(0.7, u * 0.002); g.stroke();
+            }
+
+            for (let k = 0; k < 2; k++) {
+                const s = k === 0 ? -1 : 1;
+                const ow = u * 0.072, oh = u * 0.050;
+                const ox = C.cx + s * u * 0.238 - ow / 2;
+                const oy = hy + (bot - hy) * 0.28;
+                g.fillStyle = '#040405';
+                roundedRect(g, ox, oy, ow, oh, u * 0.010); g.fill();
+                g.strokeStyle = 'rgba(255,255,255,.09)';
+                g.lineWidth = Math.max(0.7, u * 0.002); g.stroke();
+            }
+
+            for (let k = 0; k < 2; k++) {
+                const s = k === 0 ? -1 : 1;
+                g.fillStyle = '#040405';
+                g.beginPath(); g.arc(C.cx + s * u * 0.365, bot - u * 0.020, u * 0.010, 0, Math.PI * 2); g.fill();
+                g.strokeStyle = 'rgba(255,255,255,.08)';
+                g.lineWidth = Math.max(0.6, u * 0.0018); g.stroke();
+            }
+        }
+
+        // ------------------------------------------------------------- label
+        function drawCassLabel(g, C, T) {
+            const u = C.cw;
+            const lx = C.x0 + u * CAS_LAB.x0, ly = C.y0 + u * CAS_LAB.y0;
+            const lw = u * (CAS_LAB.x1 - CAS_LAB.x0), lh = u * (CAS_LAB.y1 - CAS_LAB.y0);
+            const wr = cassWindow(C);
+
+            g.save();
+            const lg = g.createLinearGradient(lx, ly, lx, ly + lh);
+            lg.addColorStop(0, T.label);
+            lg.addColorStop(1, shade(T.label, -18));
+            g.fillStyle = lg;
+            g.shadowColor = 'rgba(0,0,0,.28)';
+            g.shadowBlur = u * 0.006; g.shadowOffsetY = u * 0.002;
+            roundedRect(g, lx, ly, lw, lh, u * CAS_LAB.r);
+            g.fill();
+            g.shadowBlur = 0; g.shadowOffsetY = 0;
+
+            roundedRect(g, lx, ly, lw, lh, u * CAS_LAB.r);
+            g.clip();
+
+            // coloured band across the top of the label
+            g.fillStyle = T.band;
+            g.fillRect(lx, ly, lw, u * 0.062);
+
+            g.textBaseline = 'middle';
+            g.fillStyle = 'rgba(255,255,255,.94)';
+            g.font = '800 ' + (u * 0.030) + 'px "Segoe UI",sans-serif';
+            g.textAlign = 'left';
+            g.fillText('M5-AUDIO', lx + u * 0.020, ly + u * 0.032);
+            g.font = '700 ' + (u * 0.013) + 'px "Segoe UI",sans-serif';
+            g.textAlign = 'right';
+            g.fillText('METAL  TYPE IV', lx + lw - u * 0.020, ly + u * 0.030);
+            g.font = '600 ' + (u * 0.010) + 'px "Segoe UI",sans-serif';
+            g.fillText('70 us  EQ', lx + lw - u * 0.020, ly + u * 0.046);
+
+            // ruled writing lines
+            g.strokeStyle = T.inkSoft;
+            g.globalAlpha = 0.55;
+            g.lineWidth = Math.max(0.6, u * 0.0012);
+            for (let i = 0; i < 3; i++) {
+                const y = ly + u * 0.080 + i * u * 0.017;
+                g.beginPath(); g.moveTo(lx + u * 0.020, y); g.lineTo(lx + lw - u * 0.020, y); g.stroke();
+            }
+            g.globalAlpha = 1;
+
+            // A / B side boxes, the current side tinted
+            for (let k = 0; k < 2; k++) {
+                const isA = k === 0;
+                const fx = isA ? 0.020 : 0.876;
+                const bs = u * 0.034;
+                g.strokeStyle = T.ink;
+                g.lineWidth = Math.max(0.8, u * 0.0018);
+                roundedRect(g, lx + u * fx, ly + u * 0.084, bs, bs, u * 0.003); g.stroke();
+                g.fillStyle = T.ink;
+                g.font = '800 ' + (u * 0.020) + 'px "Segoe UI",sans-serif';
+                g.textAlign = 'center';
+                g.fillText(isA ? 'A' : 'B', lx + u * fx + bs / 2, ly + u * 0.084 + bs / 2 + u * 0.001);
+                if (isA === (tapeDirection > 0)) {
+                    g.fillStyle = T.band;
+                    g.globalAlpha = 0.28;
+                    roundedRect(g, lx + u * fx, ly + u * 0.084, bs, bs, u * 0.003); g.fill();
+                    g.globalAlpha = 1;
+                }
+            }
+
+            g.fillStyle = T.inkSoft;
+            g.globalAlpha = 0.85;
+            g.font = '600 ' + (u * 0.011) + 'px ui-monospace,Consolas,monospace';
+            g.textAlign = 'left';
+            g.fillText('C90  HIGH BIAS  NR [ON]', lx + u * 0.020, ly + lh - u * 0.016);
+            g.textAlign = 'right';
+            g.fillText('AUTO-REVERSE', lx + lw - u * 0.020, ly + lh - u * 0.016);
+            g.globalAlpha = 1;
+
+            g.restore();
+
+            // punch the window out of the paper
+            g.save();
+            roundedRect(g, wr.x, wr.y, wr.w, wr.h, wr.r);
+            const ig = g.createLinearGradient(0, wr.y, 0, wr.y + wr.h);
+            ig.addColorStop(0, shade(T.shell, -24));
+            ig.addColorStop(0.5, shade(T.shell, -18));
+            ig.addColorStop(1, shade(T.shell, -32));
+            g.fillStyle = ig;
+            g.fill();
+            g.restore();
+
+            g.strokeStyle = 'rgba(0,0,0,.55)';
+            g.lineWidth = Math.max(1.2, u * 0.0045);
+            roundedRect(g, wr.x, wr.y, wr.w, wr.h, wr.r); g.stroke();
+            g.strokeStyle = 'rgba(255,255,255,.10)';
+            g.lineWidth = Math.max(0.7, u * 0.0018);
+            roundedRect(g, wr.x + u * 0.0025, wr.y + u * 0.0025, wr.w - u * 0.005, wr.h - u * 0.005, wr.r); g.stroke();
+        }
+
+        function drawCassGlass(g, C) {
+            const wr = cassWindow(C);
+            g.save();
+            roundedRect(g, wr.x, wr.y, wr.w, wr.h, wr.r);
+            g.clip();
+
+            const gl = g.createLinearGradient(wr.x, wr.y, wr.x + wr.w * 0.55, wr.y + wr.h * 1.4);
+            gl.addColorStop(0.00, 'rgba(255,255,255,.055)');
+            gl.addColorStop(0.28, 'rgba(255,255,255,.015)');
+            gl.addColorStop(0.50, 'rgba(255,255,255,0)');
+            gl.addColorStop(0.78, 'rgba(255,255,255,.012)');
+            gl.addColorStop(1.00, 'rgba(255,255,255,.03)');
+            g.fillStyle = gl;
+            g.fillRect(wr.x, wr.y, wr.w, wr.h);
+
+            g.save();
+            g.translate(wr.x + wr.w * 0.22, wr.y - wr.h * 0.2);
+            g.rotate(0.34);
+            const sg = g.createLinearGradient(0, 0, wr.w * 0.09, 0);
+            sg.addColorStop(0,   'rgba(255,255,255,0)');
+            sg.addColorStop(0.5, 'rgba(255,255,255,.055)');
+            sg.addColorStop(1,   'rgba(255,255,255,0)');
+            g.fillStyle = sg;
+            g.fillRect(0, -wr.h, wr.w * 0.09, wr.h * 3.2);
+            g.restore();
+            g.restore();
+        }
+
+        // ------------------------------------------------- animated assembly
+        function drawCassette(C, w, h) {
+            ensureCaches(w, h);
+            const u = C.cw;
+            const hubY = C.y0 + u * CAS_WIN.cy;
+            const lx = C.cx - u * CAS_HUB_DX;
+            const rx = C.cx + u * CAS_HUB_DX;
+            const p = packRadii();
+            const wr = cassWindow(C);
+
+            ctx.drawImage(cassBack, cassBackBox.x, cassBackBox.y, cassBackBox.w, cassBackBox.h);
+
+            // both packs, confined to the window: tape simply moves from the
+            // pack that is emptying into the one that is filling
+            ctx.save();
+            roundedRect(ctx, wr.x, wr.y, wr.w, wr.h, wr.r);
+            ctx.clip();
+            if (packSprite) {
+                const dL = p.rL * 2 * u;
+                ctx.drawImage(packSprite, lx - dL / 2, hubY - dL / 2, dL, dL);
+                const dR = p.rR * 2 * u;
+                ctx.drawImage(packSprite, rx - dR / 2, hubY - dR / 2, dR, dR);
+            }
+            ctx.restore();
+
+            // hubs sit at the centre of each pack, on top of the wound tape
+            drawHub(lx, hubY, u * CAS_BORE, u * CAS_HUBOUT, tapeRotationL, tapeSpinL);
+            drawHub(rx, hubY, u * CAS_BORE, u * CAS_HUBOUT, tapeRotationR, tapeSpinR);
+
+            ctx.drawImage(cassFront, cassFrontBox.x, cassFrontBox.y, cassFrontBox.w, cassFrontBox.h);
+        }
+
+        function drawHub(x, y, bore, outer, angle, blur) {
+            const T = cassTheme();
+            // at wind speeds the hub moves too far between frames to read, so
+            // draw a few sub-angles and let it smear like the real thing
+            const n = (blur || 0) > 0.30 ? 3 : 1;
+            for (let k = 0; k < n; k++) {
+                drawHubAt(x, y, bore, outer, angle - (blur || 0) * (k / n), n > 1 ? 0.45 : 1, T);
+            }
+        }
+
+        function drawHubAt(x, y, bore, outer, angle, alpha, T) {
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.translate(x, y);
+
+            const cg = ctx.createRadialGradient(-outer * 0.30, -outer * 0.32, outer * 0.06, 0, 0, outer);
+            cg.addColorStop(0.00, shade(T.hub, 12));
+            cg.addColorStop(0.62, T.hub);
+            cg.addColorStop(1.00, shade(T.hub, -46));
+            ctx.fillStyle = cg;
+            ctx.beginPath(); ctx.arc(0, 0, outer, 0, Math.PI * 2); ctx.fill();
+            ctx.strokeStyle = 'rgba(0,0,0,.45)';
+            ctx.lineWidth = Math.max(0.6, outer * 0.09); ctx.stroke();
+
+            ctx.rotate(angle);
+
+            for (let i = 0; i < 6; i++) {
+                ctx.rotate(Math.PI / 3);
+                ctx.beginPath();
+                ctx.moveTo(bore * 0.66, -bore * 0.34);
+                ctx.lineTo(outer * 0.94, -bore * 0.22);
+                ctx.lineTo(outer * 0.94,  bore * 0.22);
+                ctx.lineTo(bore * 0.66,  bore * 0.34);
+                ctx.closePath();
+                ctx.fillStyle = shade(T.hub, -6);
+                ctx.fill();
+                ctx.strokeStyle = 'rgba(0,0,0,.30)';
+                ctx.lineWidth = Math.max(0.5, outer * 0.045); ctx.stroke();
+            }
+
+            const bg = ctx.createRadialGradient(-bore * 0.15, -bore * 0.25, bore * 0.04, 0, 0, bore);
+            bg.addColorStop(0.00, '#2b2e33');
+            bg.addColorStop(0.55, '#101216');
+            bg.addColorStop(1.00, '#050607');
+            ctx.fillStyle = bg;
+            ctx.beginPath(); ctx.arc(0, 0, bore * 0.92, 0, Math.PI * 2); ctx.fill();
+            ctx.strokeStyle = 'rgba(0,0,0,.7)';
+            ctx.lineWidth = Math.max(0.6, bore * 0.08); ctx.stroke();
+
+            ctx.strokeStyle = T.clip;
+            ctx.globalAlpha = alpha * 0.85;
+            ctx.lineWidth = Math.max(1, bore * 0.11);
+            ctx.beginPath();
+            ctx.arc(0, 0, bore * 0.60, Math.PI * 0.22, Math.PI * 1.64);
+            ctx.stroke();
+            ctx.globalAlpha = alpha;
+
+            ctx.restore();
+        }
+
+// --- COMPONENT: 4-DIGIT 7-SEGMENT DIGITAL COUNTER ---
+        function drawDigitalCounter(x, y, w, h, value) {
+            // Background
+            const styles = getComputedStyle(document.body);
+            const colBg = styles.getPropertyValue('--counter-bg').trim() || "#000";
+            const colOn = styles.getPropertyValue('--counter-on').trim();
+            const colOff = styles.getPropertyValue('--counter-off').trim();
+
+            ctx.fillStyle = colBg;
+            roundedRect(ctx, x, y, w, h, 4);
+            ctx.fill();
+            
+            ctx.strokeStyle = "#444";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            // Calculate Digits (0000-9999)
+            let s = value.toString().padStart(4, '0');
+            
+            const digitW = w / 4.8; // Adjusted for 4 digits
+            const digitH = h * 0.8;
+            const padX = (w - (digitW * 4)) / 5;
+            const padY = (h - digitH) / 2;
+
+            for(let i=0; i<4; i++) {
+                drawDigit(x + padX + (i * (digitW + padX)), y + padY, digitW, digitH, parseInt(s[i]), colOn, colOff);
+            }
+        }
+
+        function drawDigit(x, y, w, h, num, colOn, colOff) {
+            // 7-segment geometry
+            const thick = w * 0.18;
+            const hSegLen = w * 0.6;
+            const vSegLen = h * 0.35;
+            
+            const segs = [
+                // A (Top)
+                { x: w*0.2, y: 0, w: hSegLen, h: thick, on: [0,2,3,5,6,7,8,9] },
+                // B (Top Right)
+                { x: w*0.8, y: thick, w: thick, h: vSegLen, on: [0,1,2,3,4,7,8,9] },
+                // C (Bot Right)
+                { x: w*0.8, y: h/2 + thick/2, w: thick, h: vSegLen, on: [0,1,3,4,5,6,7,8,9] },
+                // D (Bottom)
+                { x: w*0.2, y: h-thick, w: hSegLen, h: thick, on: [0,2,3,5,6,8,9] },
+                // E (Bot Left)
+                { x: 0, y: h/2 + thick/2, w: thick, h: vSegLen, on: [0,2,6,8] },
+                // F (Top Left)
+                { x: 0, y: thick, w: thick, h: vSegLen, on: [0,4,5,6,8,9] },
+                // G (Middle)
+                { x: w*0.2, y: h/2 - thick/2, w: hSegLen, h: thick, on: [2,3,4,5,6,8,9] }
+            ];
+
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.transform(1, 0, -0.1, 1, 0, 0); // Shear
+
+            segs.forEach(seg => {
+                const isOn = seg.on.includes(num);
+                ctx.fillStyle = isOn ? colOn : colOff;
+                if (isOn) {
+                    ctx.shadowColor = colOn;
+                    ctx.shadowBlur = 8;
+                } else {
+                    ctx.shadowBlur = 0;
+                }
+                roundedRect(ctx, seg.x, seg.y, seg.w, seg.h, thick/3);
+                ctx.fill();
+            });
+
+            ctx.restore();
+        }
+
+                function roundedRect(ctx, x, y, width, height, radius) {
+            ctx.beginPath();
+            ctx.moveTo(x + radius, y);
+            ctx.lineTo(x + width - radius, y);
+            ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
+            ctx.lineTo(x + width, y + height - radius);
+            ctx.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
+            ctx.lineTo(x + radius, y + height);
+            ctx.quadraticCurveTo(x, y + height, x, y + height - radius);
+            ctx.lineTo(x, y + radius);
+            ctx.quadraticCurveTo(x, y, x + radius, y);
+            ctx.closePath();
+        }
+
+        function circle(ctx, x, y, r) {
+            ctx.beginPath();
+            ctx.arc(x, y, r, 0, Math.PI*2);
+            ctx.fill();
+        }
+
+        function adjustColor(col, amt) {
+            let usePound = false;
+            if (col[0] == "#") {
+                col = col.slice(1);
+                usePound = true;
+            }
+            if(col.length === 3) col = col[0]+col[0]+col[1]+col[1]+col[2]+col[2];
+            let num = parseInt(col,16);
+            let r = (num >> 16) + amt;
+            let b = ((num >> 8) & 0x00FF) + amt;
+            let g = (num & 0x0000FF) + amt;
+            if (r > 255) r = 255; else if (r < 0) r = 0;
+            if (b > 255) b = 255; else if (b < 0) b = 0;
+            if (g > 255) g = 255; else if (g < 0) g = 0;
+            return (usePound?"#":"") + (g | (b << 8) | (r << 16)).toString(16).padStart(6,'0');
+        }
+    </script>
+</body>
+</html>

@@ -2,6 +2,7 @@
 #include "ESP8266.h"
 #include "VisualizerApp.h"
 #include "WebUI_HTML.h"
+#include "WebApps.h"
 #include "fatfs.h"
 #include "cmsis_os.h"
 #include <stdio.h>
@@ -26,7 +27,7 @@ static int8_t s_RawClientLinkId = -1;
 static uint32_t s_LastKeepaliveTick = 0;
 
 // Static response and scratch buffers - dedicated and non-overlapping to avoid aliasing & stack overflow
-static char s_HttpTxBuf[2048]; // EXCLUSIVELY used inside SendHTTPResponse
+static char s_HttpTxBuf[4096]; // EXCLUSIVELY used inside SendHTTPResponse
 static char s_RxTextRaw[768];
 static char s_RxTextJson[600];
 static char s_StatsText[128];
@@ -121,6 +122,12 @@ static void SendHTTPResponse(uint8_t link_id, const char* content_type, const ch
     ESP8266_CloseConnection(link_id);
 }
 
+// AT+CIPSEND accepts at most 2048 bytes of payload. s_HttpTxBuf is larger so a
+// whole /data response fits in one transaction, so the cap must be explicit:
+// sizing the first chunk from sizeof(s_HttpTxBuf) overruns the AT limit and the
+// page comes back as an empty reply.
+#define ESP_AT_MAX_SEND 1024u
+
 // Helper to send large HTTP Response in chunked AT+CIPSEND packets (with CORS & caching options)
 static void SendHTTPResponseLarge(uint8_t link_id, const char* content_type, const char* body, bool cacheable) {
     if (!body) return;
@@ -141,7 +148,7 @@ static void SendHTTPResponseLarge(uint8_t link_id, const char* content_type, con
     if (headerLen <= 0 || headerLen >= (int)sizeof(s_HttpTxBuf)) return;
 
     uint32_t bodyOffset = 0;
-    uint32_t firstBodyChunk = sizeof(s_HttpTxBuf) - headerLen;
+    uint32_t firstBodyChunk = ESP_AT_MAX_SEND - (uint32_t)headerLen;
     if (firstBodyChunk > bodyLen) firstBodyChunk = bodyLen;
 
     memcpy(s_HttpTxBuf + headerLen, body, firstBodyChunk);
@@ -153,14 +160,21 @@ static void SendHTTPResponseLarge(uint8_t link_id, const char* content_type, con
         return;
     }
 
-    // Send remaining body chunks if any (in 2048-byte chunks)
+    // Send remaining body chunks if any.
+    // Each chunk is one AT+CIPSEND transaction (a '>' wait plus a SEND OK wait), so
+    // fewer, larger bursts are far more reliable than many small ones. 2048 is the
+    // module's documented maximum payload for a single CIPSEND.
     if (bodyOffset < bodyLen) {
         osDelay(15);
-        ESP8266_SendTCPDataChunked(link_id, (const uint8_t*)(body + bodyOffset), bodyLen - bodyOffset, 2048);
+        if (!ESP8266_SendTCPDataChunked(link_id, (const uint8_t*)(body + bodyOffset),
+                                        bodyLen - bodyOffset, ESP_AT_MAX_SEND)) {
+            ESP8266_CloseConnection(link_id);
+            return;
+        }
     }
 
+    // See SendHTTPResponseBinary: the client closes, not us.
     osDelay(20);
-    ESP8266_CloseConnection(link_id);
 }
 
 // Sanitize string for JSON (escape quotes, slashes, newlines, and filter control codes that break JSON parsing)
@@ -209,6 +223,218 @@ static void FmtFixed(char* dst, size_t n, float v, int decimals) {
     if (decimals == 2) snprintf(dst, n, "%ld.%02ld", whole, frac);
     else               snprintf(dst, n, "%ld.%ld",   whole, frac);
 }
+
+/* ---- Web dashboards (shared with CardputerMicTalk) --------------------------
+   The five dashboards are embedded byte-for-byte in WebApps.h; the only thing
+   they need from us is GET /data returning exactly 240 mono samples, which is
+   what spectrum.html's FFT bin mapping assumes (bins up to 96 of N/2 = 120).
+
+   Mono, like the Cardputer build: the pages synthesise the second channel
+   themselves, so a stereo payload would double the wire cost for a purely
+   cosmetic difference.                                                                */
+#define WEB_RING_SIZE     1024u          /* 12 kHz -> 85 ms of history */
+#define WEB_FRAME_SAMPLES 240
+#define WEB_GAIN          16             /* mics sit near -68 dBFS; +24 dB */
+#define WEB_MAX_CLIENTS   2
+
+static int16_t  s_WebRing[WEB_RING_SIZE];
+static volatile uint32_t s_WebRingIdx = 0;
+
+// 48 kHz TDM -> 12 kHz mono. Averages four consecutive frames to avoid aliasing
+// the top octave back into the band the VU meters react to.
+void WebAudio_Push(const int16_t* inBuf, uint32_t samples) {
+    extern bool g_InputLineIn;
+    if (!inBuf) return;
+
+    const uint32_t off = g_InputLineIn ? 0u : 2u; // line-in = slots 0/1, mics = slots 2/3
+    for (uint32_t i = 0; i + 16u <= samples; i += 16u) {
+        int32_t acc = 0;
+        for (uint32_t j = 0; j < 4u; j++) {
+            const uint32_t k = i + j * 4u + off;
+            acc += (int32_t)inBuf[k] + (int32_t)inBuf[k + 1];
+        }
+        s_WebRing[s_WebRingIdx & (WEB_RING_SIZE - 1u)] = (int16_t)(acc / 8);
+        s_WebRingIdx = s_WebRingIdx + 1u;
+    }
+}
+
+static size_t AppendInt(char* out, int32_t value) {
+    char digits[12];
+    size_t len = 0;
+    uint32_t magnitude = (value < 0) ? (uint32_t)(-(int64_t)value) : (uint32_t)value;
+    do {
+        digits[len++] = (char)('0' + (magnitude % 10u));
+        magnitude /= 10u;
+    } while (magnitude != 0);
+
+    size_t written = 0;
+    if (value < 0) out[written++] = '-';
+    while (len > 0) out[written++] = digits[--len];
+    return written;
+}
+
+// Sends a response and keeps the socket open. The dashboards poll at 20-25 Hz and
+// each connect/close cycle costs ~55 ms on this module; worse, it will refuse a new
+// connection while the previous link is still being reaped, so back-to-back polls
+// fail outright. One persistent link per page avoids both.
+static void SendHTTPResponseKeepAlive(uint8_t link_id, const char* content_type, const char* body) {
+    const int bodyLen = body ? (int)strlen(body) : 0;
+    const int headerLen = snprintf(s_HttpTxBuf, sizeof(s_HttpTxBuf),
+        "HTTP/1.1 200 OK\r\n"
+        "Access-Control-Allow-Origin: *\r\n"
+        "Content-Type: %s\r\n"
+        "Content-Length: %d\r\n"
+        "Cache-Control: no-store\r\n"
+        "Connection: keep-alive\r\n\r\n",
+        content_type ? content_type : "text/plain", bodyLen);
+
+    if (headerLen <= 0 || headerLen >= (int)sizeof(s_HttpTxBuf)) return;
+    if (bodyLen > (int)sizeof(s_HttpTxBuf) - headerLen) return; // would overflow shared buffer
+    if (bodyLen > 0) memcpy(s_HttpTxBuf + headerLen, body, (size_t)bodyLen);
+
+    ESP8266_SendTCPData(link_id, (const uint8_t*)s_HttpTxBuf, (uint16_t)(headerLen + bodyLen));
+}
+
+// True when the request advertises gzip in its Accept-Encoding header. Only the
+// value of that header is scanned, so a "gzip" appearing in a URL or another
+// header cannot turn on a compressed reply the client cannot decode.
+static bool AcceptsGzip(const char* req) {
+    const char* p = ci_strstr(req, "accept-encoding:");
+    if (!p) return false;
+    const char* end = strstr(p, "\r\n");
+    if (!end) end = p + strlen(p);
+    for (const char* q = p; q + 4 <= end; q++) {
+        if (ci_strncasecmp(q, "gzip", 4) == 0) return true;
+    }
+    return false;
+}
+
+// Sends a body of known length (needed for gzip, which contains NUL bytes and so
+// cannot go through strlen). Same chunking rules as SendHTTPResponseLarge.
+static void SendHTTPResponseBinary(uint8_t link_id, const char* content_type,
+                                   const uint8_t* body, uint32_t bodyLen, bool gzip) {
+    if (!body || bodyLen == 0) return;
+
+    char extra[48] = "";
+    if (gzip) snprintf(extra, sizeof(extra), "Content-Encoding: gzip\r\n");
+
+    int headerLen = snprintf(s_HttpTxBuf, sizeof(s_HttpTxBuf),
+        "HTTP/1.1 200 OK\r\n"
+        "Access-Control-Allow-Origin: *\r\n"
+        "Content-Type: %s\r\n"
+        "Content-Length: %lu\r\n"
+        "%s"
+        "Vary: Accept-Encoding\r\n"
+        "Cache-Control: no-cache\r\n"
+        "Connection: close\r\n\r\n",
+        content_type ? content_type : "text/html",
+        (unsigned long)bodyLen, extra);
+
+    if (headerLen <= 0 || headerLen >= (int)sizeof(s_HttpTxBuf)) return;
+
+    uint32_t firstBodyChunk = ESP_AT_MAX_SEND - (uint32_t)headerLen;
+    if (firstBodyChunk > bodyLen) firstBodyChunk = bodyLen;
+
+    memcpy(s_HttpTxBuf + headerLen, body, firstBodyChunk);
+    if (!ESP8266_SendTCPData(link_id, (const uint8_t*)s_HttpTxBuf,
+                             (uint16_t)(headerLen + firstBodyChunk))) {
+        ESP8266_CloseConnection(link_id);
+        return;
+    }
+
+    if (firstBodyChunk < bodyLen) {
+        osDelay(15);
+        if (!ESP8266_SendTCPDataChunked(link_id, body + firstBodyChunk,
+                                        bodyLen - firstBodyChunk, ESP_AT_MAX_SEND)) {
+            ESP8266_CloseConnection(link_id);
+            return;
+        }
+    }
+
+    // Deliberately no AT+CIPCLOSE on the success path. The response advertises
+    // "Connection: close", so the client closes and the module frees the link from
+    // its FIN. Issuing CIPCLOSE as well races that teardown and leaves slots stuck
+    // allocated, after which the module refuses new connections - measured as
+    // alternating success/refusal across page loads.
+    osDelay(20);
+}
+
+// Serves one dashboard, gzip when the client will take it. The compressed copy is
+// ~4x smaller, which is the difference between ~25 and ~6 AT+CIPSEND transactions
+// for the biggest page - and every transaction is a chance for the AT layer to
+// desync.
+static void ServePage(uint8_t link_id, const char* req, const char* raw,
+                      const uint8_t* gz, uint32_t gzLen) {
+    if (AcceptsGzip(req)) {
+        SendHTTPResponseBinary(link_id, "text/html", gz, gzLen, true);
+    } else {
+        SendHTTPResponseLarge(link_id, "text/html", raw, false);
+    }
+}
+
+static void WebServer_ServeData(uint8_t link_id) {
+    static char json[WEB_FRAME_SAMPLES * 8 + 24];
+
+    const uint32_t end = s_WebRingIdx;
+    memcpy(json, "{\"data\":[", 9);
+    size_t n = 9;
+
+    for (uint32_t i = 0; i < WEB_FRAME_SAMPLES; i++) {
+        const uint32_t idx = (end - WEB_FRAME_SAMPLES + i) & (WEB_RING_SIZE - 1u);
+        int32_t v = (int32_t)s_WebRing[idx] * WEB_GAIN;
+        if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
+        if (i) json[n++] = ',';
+        n += AppendInt(&json[n], v);
+    }
+    json[n++] = ']';
+    json[n++] = '}';
+    json[n] = '\0';
+
+    SendHTTPResponseKeepAlive(link_id, "application/json", json);
+}
+
+// Exact path match: "GET /vu HTTP/1.1" must not answer /vus or /vuc.
+static bool PathIs(const char* req, const char* path) {
+    const char* p = req;
+    while (*p && *p != ' ') p++;
+    if (*p != ' ') return false;
+    p++;
+
+    const size_t n = strlen(path);
+    if (strncmp(p, path, n) != 0) return false;
+    const char c = p[n];
+    return (c == ' ' || c == '?' || c == '\r' || c == '\n' || c == '\0');
+}
+
+static const char discvu_about_html[] =
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>DiscVU - About</title>"
+    "<style>body{background:#101418;color:#d8e0e8;font-family:system-ui,sans-serif;"
+    "margin:0;padding:24px;line-height:1.55}h1{font-size:20px;color:#7fd4ff}"
+    "h2{font-size:13px;color:#7fd4ff;text-transform:uppercase;letter-spacing:1px;"
+    "margin-top:26px;border-bottom:1px solid #24303a;padding-bottom:6px}"
+    "a{color:#7fd4ff;text-decoration:none}a:hover{text-decoration:underline}"
+    "li{margin:6px 0}code{background:#1b232b;padding:1px 5px;border-radius:3px}"
+    ".muted{color:#7a8794;font-size:12px}</style></head><body>"
+    "<h1>DiscVU &mdash; Audio Visualizer</h1>"
+    "<p class=\"muted\">STM32F746G-DISCOVERY &middot; mic/line analysis and FSK tape decoding.</p>"
+    "<h2>Dashboards</h2><ul>"
+    "<li><a href=\"/vu\">/vu</a> &mdash; Analog and LED VU meters</li>"
+    "<li><a href=\"/sv\">/sv</a> &mdash; 64-band spectrum analyser</li>"
+    "<li><a href=\"/vus\">/vus</a> &mdash; VU meters and spectrum combined</li>"
+    "<li><a href=\"/wf\">/wf</a> &mdash; Waveform display</li>"
+    "<li><a href=\"/vuc\">/vuc</a> &mdash; Cassette deck with LED VU meters</li>"
+    "</ul>"
+    "<h2>Data</h2><ul>"
+    "<li><a href=\"/data\">/data</a> &mdash; <code>{\"data\":[...]}</code>, 240 mono samples, "
+    "12 kHz, one request in flight per page</li>"
+    "<li><a href=\"/api/status\">/api/status</a> &mdash; FSK and system telemetry (JSON)</li>"
+    "<li><a href=\"/\">/</a> &mdash; FSK / CassetteFlow console</li>"
+    "</ul>"
+    "<p class=\"muted\">Dashboards are shared with the CardputerMicTalk project and are "
+    "served unmodified; the device supplies mono audio and synthesises nothing.</p>"
+    "</body></html>";
 
 // Incoming Packet Dispatcher (Supports /info, /raw, /rawdct, /dct, /api/status, /api/cmd, /api/tx, etc.)
 static void WiFiApp_HandleIncomingPacket(uint8_t link_id, const uint8_t* data, uint16_t len) {
@@ -429,6 +655,16 @@ static void WiFiApp_HandleIncomingPacket(uint8_t link_id, const uint8_t* data, u
         return;
     }
 
+    // 9. Web dashboards shared with CardputerMicTalk (pages byte-identical; gzip
+    //    when the client offers it, raw otherwise).
+    if (PathIs(req, "/data"))      { WebServer_ServeData(link_id); return; }
+    if (PathIs(req, "/about"))     { SendHTTPResponseLarge(link_id, "text/html", discvu_about_html, false); return; }
+    if (PathIs(req, "/vus"))       { ServePage(link_id, req, vu_spectrum_html, vu_spectrum_html_gz, vu_spectrum_html_gz_len); return; }
+    if (PathIs(req, "/vuc"))       { ServePage(link_id, req, vu_cassette_html, vu_cassette_html_gz, vu_cassette_html_gz_len); return; }
+    if (PathIs(req, "/vu"))        { ServePage(link_id, req, webapp_html,      webapp_html_gz,      webapp_html_gz_len);      return; }
+    if (PathIs(req, "/sv"))        { ServePage(link_id, req, spectrum_html,    spectrum_html_gz,    spectrum_html_gz_len);    return; }
+    if (PathIs(req, "/wf"))        { ServePage(link_id, req, waveform_html,    waveform_html_gz,    waveform_html_gz_len);    return; }
+
     // Default 404
     SendHTTPResponse(link_id, "text/plain", "404 Not Found\n");
 }
@@ -508,7 +744,7 @@ void StartWiFiTask(void const* argument) {
                     }
                 }
 
-                osDelay(10);
+                osDelay(2);
 
                 if (HAL_GetTick() - lastHealthCheck > 15000) {
                     lastHealthCheck = HAL_GetTick();

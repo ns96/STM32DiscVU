@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>M5 Waveform Monitor</title>
+    <style>
+        :root {
+            /* --- THEME DEFINITIONS --- */
+            
+            /* DARK (Default) */
+            --bg-color: #1a1a1a;
+            --panel-bg: #252525;
+            --text-color: #e0e0e0;
+            --accent-color: #333;
+            --border-color: #444;
+            --trace-color: #00e5ff; /* Cyan trace */
+            --grid-color: rgba(255, 255, 255, 0.1);
+            --canvas-bg: #1a1a1a;   /* Canvas matches bg in dark */
+            
+            --font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        [data-theme="light"] {
+            --bg-color: #f0f2f5;
+            --panel-bg: #ffffff;
+            --text-color: #333;
+            --accent-color: #e0e0e0;
+            --border-color: #ccc;
+            --trace-color: #000000; /* Pure Black trace */
+            --grid-color: rgba(0, 0, 0, 0.1);
+            --canvas-bg: #ffffff;   /* Pure White canvas */
+        }
+
+        [data-theme="blue"] {
+            --bg-color: #021019;
+            --panel-bg: #051e30;
+            --text-color: #4fc3f7;
+            --accent-color: #082840;
+            --border-color: #0d47a1;
+            --trace-color: #00e5ff;
+            --grid-color: rgba(0, 229, 255, 0.1);
+            --canvas-bg: #021019;
+        }
+
+        [data-theme="green"] {
+            --bg-color: #051405;
+            --panel-bg: #0c260c;
+            --text-color: #4caf50;
+            --accent-color: #1b5e20;
+            --border-color: #2e7d32;
+            --trace-color: #00ff00;
+            --grid-color: rgba(0, 255, 0, 0.1);
+            --canvas-bg: #051405;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: var(--font-family);
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            transition: all 0.3s ease;
+            overflow: hidden;
+        }
+
+        /* Top Control Bar */
+        .toolbar {
+            background-color: var(--panel-bg);
+            padding: 10px 20px;
+            border-bottom: 1px solid var(--border-color);
+            display: flex;
+            gap: 15px;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+            z-index: 100;
+        }
+
+        .control-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        label {
+            font-size: 0.75rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            opacity: 0.7;
+        }
+
+        select, input[type="text"] {
+            background: var(--bg-color);
+            color: var(--text-color);
+            border: 1px solid var(--border-color);
+            padding: 6px 10px;
+            border-radius: 4px;
+            font-family: inherit;
+            font-size: 0.9rem;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+        select:hover, input:hover { border-color: var(--text-color); }
+        input[type="text"] { width: 120px; text-align: center; }
+        
+        input[type="checkbox"] {
+            width: 16px;
+            height: 16px;
+            cursor: pointer;
+            accent-color: var(--text-color);
+        }
+
+        button {
+            background: var(--accent-color);
+            color: var(--text-color);
+            border: 1px solid var(--border-color);
+            padding: 6px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: bold;
+            font-size: 0.85rem;
+            transition: all 0.2s;
+        }
+        button:hover { 
+            filter: brightness(1.2); 
+            transform: translateY(-1px);
+        }
+        button:active { transform: translateY(0); }
+
+        /* About link - opens the on-device /about page in a new tab */
+        .about-link {
+            display: inline-block;
+            background: var(--accent-color);
+            color: var(--text-color);
+            border: 1px solid var(--border-color);
+            padding: 6px 20px;
+            border-radius: 4px;
+            text-decoration: none;
+            font-weight: bold;
+            font-size: 0.85rem;
+            transition: all 0.2s;
+        }
+        .about-link:hover {
+            filter: brightness(1.2);
+            transform: translateY(-1px);
+        }
+        .about-link:active { transform: translateY(0); }
+
+        /* Status Dot */
+        .status-light {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background-color: #444;
+            margin-left: 10px;
+            box-shadow: inset 0 1px 2px rgba(0,0,0,0.5);
+            transition: all 0.3s;
+        }
+        .status-light.connected { background-color: #00e676; box-shadow: 0 0 8px #00e676; }
+        .status-light.error { background-color: #ff1744; box-shadow: 0 0 8px #ff1744; }
+
+        /* Canvas Area */
+        .scope-stage {
+            flex: 1;
+            position: relative;
+            width: 100%;
+            height: 100%;
+            background: var(--canvas-bg);
+            /* Optional Grid Texture */
+            background-image: 
+                linear-gradient(var(--grid-color) 1px, transparent 1px),
+                linear-gradient(90deg, var(--grid-color) 1px, transparent 1px);
+            background-size: 40px 40px;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        .overlay-info {
+            position: absolute;
+            bottom: 10px;
+            right: 10px;
+            font-family: monospace;
+            font-size: 0.7rem;
+            opacity: 0.5;
+            pointer-events: none;
+            text-align: right;
+        }
+        
+        .channel-label {
+            position: absolute;
+            left: 10px;
+            font-family: monospace;
+            font-size: 0.8rem;
+            opacity: 0.7;
+            font-weight: bold;
+            pointer-events: none;
+        }
+        .ch-l { top: 10px; color: var(--trace-color); }
+        .ch-r { top: 50%; margin-top: 10px; color: var(--trace-color); }
+
+    </style>
+</head>
+<body>
+
+    <div class="toolbar">
+        <div class="control-group">
+            <label>IP Address</label>
+            <input type="text" id="ipAddress" placeholder="192.168.1.X">
+            <button onclick="toggleConnection()" id="connectBtn">CONNECT</button>
+            <div class="status-light" id="statusIndicator"></div>
+        </div>
+
+        <div class="control-group">
+            <label>Line Width</label>
+            <select id="lineWidth" onchange="requestDraw()">
+                <option value="1">1px</option>
+                <option value="2" selected>2px</option>
+                <option value="3">3px</option>
+                <option value="4">4px</option>
+                <option value="5">5px</option>
+            </select>
+        </div>
+
+        <div class="control-group">
+            <label>Gain</label>
+            <select id="gain">
+                <option value="0.5">0.5x</option>
+                <option value="1.0">1.0x</option>
+                <option value="2.0">2.0x</option>
+                <option value="4.0" selected>4.0x</option>
+                <option value="8.0">8.0x</option>
+                <option value="12.0">12.0x</option>
+            </select>
+        </div>
+
+        <div class="control-group">
+            <label title="Add random variation to channels">Stereo Sim</label>
+            <input type="checkbox" id="stereoSim">
+            <select id="noiseAmt">
+                <option value="0.10">10%</option>
+                <option value="0.20" selected>20%</option>
+                <option value="0.30">30%</option>
+                <option value="0.40">40%</option>
+            </select>
+        </div>
+
+        <div class="control-group">
+            <label title="Smooth signal during network lag">Use Avg</label>
+            <input type="checkbox" id="useAvg" checked>
+        </div>
+
+        <div class="control-group">
+            <label>Theme</label>
+            <select id="themeSelector">
+                <option value="dark">Studio Dark</option>
+                <option value="light">Vintage Light</option>
+                <option value="blue">Cyber Blue</option>
+                <option value="green">Matrix Green</option>
+            </select>
+        </div>
+        <div class="control-group">
+            <a class="about-link" id="aboutLink" href="/about" target="_blank" rel="noopener" onclick="syncAboutLink()" title="About this project &amp; endpoint index">ABOUT</a>
+        </div>
+    </div>
+
+    <div class="scope-stage" id="stage">
+        <div class="channel-label ch-l" id="labelL">CHANNEL LEFT (MONO)</div>
+        <div class="channel-label ch-r" id="labelR">CHANNEL RIGHT (MONO)</div>
+        <canvas id="scopeCanvas"></canvas>
+        <div class="overlay-info">
+            SAMPLE RATE: ~17kHz<br>
+            FPS: <span id="fps">--</span>
+        </div>
+    </div>
+
+    <script>
+        // --- SYSTEM CONFIG ---
+        const canvas = document.getElementById('scopeCanvas');
+        const ctx = canvas.getContext('2d');
+        const ipInput = document.getElementById('ipAddress');
+        // Point the About link at whichever host this page is talking to
+        function syncAboutLink() {
+            const link = document.getElementById('aboutLink');
+            const ip = (ipInput.value || '').trim() || window.location.hostname;
+            link.href = (window.location.protocol === 'file:' || ip !== window.location.hostname)
+                ? `http://${ip}/about`
+                : '/about';
+        }
+
+        const connectBtn = document.getElementById('connectBtn');
+        const statusLight = document.getElementById('statusIndicator');
+        const themeSelector = document.getElementById('themeSelector');
+        const labelL = document.getElementById('labelL');
+        const labelR = document.getElementById('labelR');
+        
+        const isDevice = window.location.protocol === 'http:';
+        
+        if (isDevice) {
+            ipInput.value = window.location.hostname;
+            window.onload = connect; 
+        } else {
+            ipInput.value = "192.168.1.57";
+        }
+
+        // --- APP STATE ---
+        let isConnected = false;
+        let pollInterval = null;
+        let animFrame = null;
+        let lastTime = 0;
+        let frameCount = 0;
+        let lastFpsTime = 0;
+        
+        // --- DATA BUFFER & HISTORY STATE ---
+        let rawData = [];
+        let dataHistory = []; 
+        let lastDataTime = 0; 
+        
+        const MAX_SAMPLES = 240;
+        const HISTORY_SIZE = 25; 
+        // Must stay well above the stream's reconnect gap (~200ms) or the display
+        // keeps falling back to the averaged history and looks laggy.
+        const STALE_THRESHOLD = 800;
+
+        // --- EVENTS ---
+        themeSelector.addEventListener('change', (e) => {
+            document.documentElement.setAttribute('data-theme', e.target.value);
+            requestDraw();
+        });
+
+        window.addEventListener('resize', resizeCanvas);
+
+        function resizeCanvas() {
+            const stage = document.getElementById('stage');
+            const dpr = window.devicePixelRatio || 1;
+            canvas.width = stage.clientWidth * dpr;
+            canvas.height = stage.clientHeight * dpr;
+            ctx.scale(dpr, dpr);
+            requestDraw();
+        }
+
+        // --- NETWORK LOGIC ---
+        function toggleConnection() {
+            if (isConnected) disconnect();
+            else connect();
+        }
+
+        function connect() {
+            let ip = ipInput.value.trim();
+            if (!ip) {
+                if(isDevice) ip = window.location.hostname;
+                else return;
+            }
+            
+            connectBtn.innerText = "DISCONNECT";
+            isConnected = true;
+            statusLight.className = "status-light connected";
+            lastDataTime = Date.now(); 
+
+            let url;
+            if (isDevice && ip === window.location.hostname) {
+                url = '/data';
+            } else {
+                url = `http://${ip}/data`;
+            }
+
+            // --- DATA POLLER ---
+            // Each frame is an independent short request, so the single-connection
+            // WebServer is never monopolised: pages load instantly and more than
+            // one tab can poll at the same time. Only one request is ever in
+            // flight, so a slow reply can never stack up sockets.
+            const pollOnce = () => {
+                if (!isConnected) return;
+                const abortCtl = new AbortController();
+                const abortId = setTimeout(() => abortCtl.abort(), 2000);
+                let retryMs = 10;   // response time + this = the frame period
+                fetch(url, { cache: 'no-store', signal: abortCtl.signal })
+                    .then(r => r.json())
+                    .then(json => processData(json.data))
+                    .catch(e => {
+                        console.error(e);
+                        statusLight.className = "status-light error";
+                        retryMs = 250;
+                    })
+                    .finally(() => {
+                        clearTimeout(abortId);
+                        if (isConnected) pollInterval = setTimeout(pollOnce, retryMs);
+                    });
+            };
+            pollInterval = setTimeout(pollOnce, 0);
+
+            loop(0);
+        }
+
+        function disconnect() {
+            clearInterval(pollInterval);
+            cancelAnimationFrame(animFrame);
+            isConnected = false;
+            connectBtn.innerText = "CONNECT";
+            statusLight.className = "status-light";
+            rawData = [];
+            dataHistory = [];
+            requestDraw();
+        }
+
+        function processData(data) {
+            // Store raw array
+            rawData = data; 
+            lastDataTime = Date.now();
+            statusLight.className = "status-light connected";
+
+            // Add to history buffer
+            dataHistory.push(data);
+            if (dataHistory.length > HISTORY_SIZE) {
+                dataHistory.shift(); 
+            }
+        }
+
+        // --- RENDER LOOP ---
+        function loop(timestamp) {
+            if (!isConnected) return;
+
+            // FPS Counter
+            frameCount++;
+            if (timestamp - lastFpsTime >= 1000) {
+                document.getElementById('fps').innerText = frameCount;
+                frameCount = 0;
+                lastFpsTime = timestamp;
+            }
+
+            draw();
+            animFrame = requestAnimationFrame(loop);
+        }
+
+        function requestDraw() {
+            if (!isConnected) draw();
+        }
+
+        // --- WAVEFORM RENDERER ---
+        function draw() {
+            const stage = document.getElementById('stage');
+            const w = stage.clientWidth;
+            const h = stage.clientHeight;
+            const halfH = h / 2;
+            
+            // Get Theme Colors
+            const styles = getComputedStyle(document.body);
+            const traceColor = styles.getPropertyValue('--trace-color').trim();
+            const gridColor = styles.getPropertyValue('--grid-color').trim();
+
+            // Clear Screen
+            ctx.clearRect(0, 0, w, h);
+
+            // Draw Divider Line
+            ctx.beginPath();
+            ctx.strokeStyle = gridColor;
+            ctx.lineWidth = 2;
+            ctx.moveTo(0, halfH);
+            ctx.lineTo(w, halfH);
+            ctx.stroke();
+
+            // Config
+            const gain = parseFloat(document.getElementById('gain').value);
+            const lineWidth = parseInt(document.getElementById('lineWidth').value);
+            const stereoSim = document.getElementById('stereoSim').checked;
+            const noiseAmt = parseFloat(document.getElementById('noiseAmt').value);
+            const useAvg = document.getElementById('useAvg').checked;
+
+            // --- STALE DATA HANDLING (AVERAGING) ---
+            let isUsingAverage = false;
+            
+            // Only engage averaging logic if the checkbox is checked
+            if (useAvg && (Date.now() - lastDataTime > STALE_THRESHOLD) && dataHistory.length > 0) {
+                 isUsingAverage = true;
+                 
+                 let avgLen = dataHistory[0].length;
+                 let avgData = new Array(avgLen).fill(0);
+                 
+                 for (let frame of dataHistory) {
+                     for (let i = 0; i < avgLen; i++) {
+                         if (i < frame.length) avgData[i] += frame[i];
+                     }
+                 }
+                 
+                 for (let i = 0; i < avgLen; i++) {
+                     avgData[i] /= dataHistory.length;
+                 }
+                 
+                 rawData = avgData;
+            }
+
+            if (rawData.length === 0) {
+                // Draw Flat Lines if no data
+                ctx.beginPath();
+                ctx.strokeStyle = traceColor;
+                ctx.lineWidth = lineWidth;
+                ctx.moveTo(0, halfH / 2);
+                ctx.lineTo(w, halfH / 2);
+                ctx.moveTo(0, halfH + (halfH / 2));
+                ctx.lineTo(w, halfH + (halfH / 2));
+                ctx.stroke();
+                
+                labelL.innerText = "CHANNEL LEFT (MONO)";
+                labelR.innerText = "CHANNEL RIGHT (MONO)";
+                return;
+            }
+
+            const SCALE_DENOM = 10000; 
+
+            // --- DRAW LEFT CHANNEL (TOP) ---
+            ctx.beginPath();
+            ctx.strokeStyle = traceColor;
+            ctx.lineWidth = lineWidth;
+            ctx.lineJoin = 'miter'; 
+            ctx.lineCap = 'butt';  
+
+            let stepX = w / (rawData.length - 1);
+            let peakL = 0;
+            
+            for (let i = 0; i < rawData.length; i++) {
+                let sample = rawData[i];
+                
+                // Stereo Sim
+                if (stereoSim) {
+                    sample += sample * ((Math.random() - 0.5) * noiseAmt);
+                }
+                
+                if (Math.abs(sample) > peakL) peakL = Math.abs(sample);
+
+                let yOffset = (sample / SCALE_DENOM) * gain * (halfH / 2);
+                let y = (halfH / 2) - yOffset;
+
+                if (y < 0) y = 0;
+                if (y > halfH) y = halfH;
+
+                let x = (i * stepX) | 0;
+                let yInt = y | 0;
+
+                if (i === 0) ctx.moveTo(x, yInt);
+                else ctx.lineTo(x, yInt);
+            }
+            ctx.stroke();
+
+
+            // --- DRAW RIGHT CHANNEL (BOTTOM) ---
+            ctx.beginPath();
+            
+            let peakR = 0;
+
+            for (let i = 0; i < rawData.length; i++) {
+                let sample = rawData[i];
+
+                if (stereoSim) {
+                    sample += sample * ((Math.random() - 0.5) * noiseAmt);
+                }
+
+                if (Math.abs(sample) > peakR) peakR = Math.abs(sample);
+
+                let yOffset = (sample / SCALE_DENOM) * gain * (halfH / 2);
+                let y = (halfH + (halfH / 2)) - yOffset;
+
+                if (y < halfH) y = halfH;
+                if (y > h) y = h;
+
+                let x = (i * stepX) | 0;
+                let yInt = y | 0;
+
+                if (i === 0) ctx.moveTo(x, yInt);
+                else ctx.lineTo(x, yInt);
+            }
+            ctx.stroke();
+
+            // Update Labels with [AVG] indicator if needed
+            let suffix = isUsingAverage ? " [AVG]" : "";
+            labelL.innerText = `CHANNEL LEFT (MONO) | PEAK: ${Math.floor(peakL)}${suffix}`;
+            labelR.innerText = `CHANNEL RIGHT (MONO) | PEAK: ${Math.floor(peakR)}${suffix}`;
+        }
+
+        resizeCanvas();
+    </script>
+</body>
+</html>

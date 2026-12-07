@@ -18,6 +18,11 @@ void WiFiApp_Init(void);
 void StartWiFiTask(void const* argument);
 void WiFiApp_PushRawLine(const char* line);
 
+// Mono audio tap for the web dashboards. Call from the audio consumer with the
+// same TDM buffer that feeds the visualiser; it decimates to 12 kHz and keeps
+// the newest frames for GET /data.
+void WebAudio_Push(const int16_t* inBuf, uint32_t samples);
+
 // UI & Telemetry Status Queries
 const char* WiFiApp_GetDisplayStatus(void);
 bool WiFiApp_IsConnected(void);
