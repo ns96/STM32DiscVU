@@ -236,15 +236,25 @@ static void FmtFixed(char* dst, size_t n, float v, int decimals) {
 #define WEB_FRAME_SAMPLES 240
 #define WEB_GAIN          16             /* mics sit near -68 dBFS; +24 dB */
 #define WEB_MAX_CLIENTS   2
+// The tap is skipped entirely when nothing has polled /data for this long, so an
+// idle web feature costs no CPU at all. Browsers poll at 20-25 Hz, so any gap this
+// large means nobody is watching.
+#define WEB_TAP_IDLE_MS   5000u
 
 static int16_t  s_WebRing[WEB_RING_SIZE];
 static volatile uint32_t s_WebRingIdx = 0;
+static volatile uint32_t s_LastDataRequest = 0;
 
 // 48 kHz TDM -> 12 kHz mono. Averages four consecutive frames to avoid aliasing
 // the top octave back into the band the VU meters react to.
 void WebAudio_Push(const int16_t* inBuf, uint32_t samples) {
     extern bool g_InputLineIn;
     if (!inBuf) return;
+
+    // Nobody is polling: drop the work rather than decimating every audio buffer
+    // forever. The ring refills within one audio buffer (~21 ms) once a client
+    // connects, so the first frames after reconnecting are valid almost at once.
+    if (s_LastDataRequest == 0 || (HAL_GetTick() - s_LastDataRequest) > WEB_TAP_IDLE_MS) return;
 
     const uint32_t off = g_InputLineIn ? 0u : 2u; // line-in = slots 0/1, mics = slots 2/3
     for (uint32_t i = 0; i + 16u <= samples; i += 16u) {
@@ -374,6 +384,10 @@ static void ServePage(uint8_t link_id, const char* req, const char* raw,
 
 static void WebServer_ServeData(uint8_t link_id) {
     static char json[WEB_FRAME_SAMPLES * 8 + 24];
+
+    // Stamp demand before reading, so WebAudio_Push() starts running again on the
+    // next audio buffer if the tap had been idled out.
+    s_LastDataRequest = HAL_GetTick();
 
     const uint32_t end = s_WebRingIdx;
     memcpy(json, "{\"data\":[", 9);
