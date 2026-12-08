@@ -99,6 +99,14 @@ static void LoadWiFiCredentialsFromSD(void) {
     }
 }
 
+// Cache validator for the embedded dashboards. __TIME__ belongs to this file, which
+// includes the generated WebApps.h, so regenerating the pages always yields a new ETag
+// and browsers pick the change up instead of serving a stale copy. The point of caching
+// them at all: a page fetch is 5-11 AT+CIPSEND transactions and that is the one shape
+// this module fails, while the /data poll it leaves behind is a single reliable one.
+#define WEB_ASSET_ETAG    "\"" __TIME__ "\""
+#define WEB_CACHE_MAX_AGE 604800u
+
 // Helper to send HTTP Response with CORS enabled in a single atomic AT+CIPSEND transaction
 static void SendHTTPResponse(uint8_t link_id, const char* content_type, const char* body) {
     int bodyLen = body ? strlen(body) : 0;
@@ -134,6 +142,14 @@ static void SendHTTPResponseLarge(uint8_t link_id, const char* content_type, con
     uint32_t bodyLen = (uint32_t)strlen(body);
     
     // Chunk 1: Combine HTTP Header + first portion of body in a single atomic 2048-byte buffer
+    char cacheHdr[96];
+    if (cacheable) {
+        snprintf(cacheHdr, sizeof(cacheHdr), "ETag: %s\r\nCache-Control: public, max-age=%u\r\n",
+                 WEB_ASSET_ETAG, (unsigned)WEB_CACHE_MAX_AGE);
+    } else {
+        strcpy(cacheHdr, "Cache-Control: no-cache\r\n");
+    }
+
     int headerLen = snprintf(s_HttpTxBuf, sizeof(s_HttpTxBuf),
         "HTTP/1.1 200 OK\r\n"
         "Access-Control-Allow-Origin: *\r\n"
@@ -143,7 +159,7 @@ static void SendHTTPResponseLarge(uint8_t link_id, const char* content_type, con
         "Connection: close\r\n\r\n",
         content_type ? content_type : "text/html",
         (unsigned long)bodyLen,
-        cacheable ? "Cache-Control: public, max-age=3600\r\n" : "Cache-Control: no-cache\r\n");
+        cacheHdr);
 
     if (headerLen <= 0 || headerLen >= (int)sizeof(s_HttpTxBuf)) return;
 
@@ -335,10 +351,12 @@ static void SendHTTPResponseBinary(uint8_t link_id, const char* content_type,
         "Content-Length: %lu\r\n"
         "%s"
         "Vary: Accept-Encoding\r\n"
-        "Cache-Control: no-cache\r\n"
+        "ETag: %s\r\n"
+        "Cache-Control: public, max-age=%u\r\n"
         "Connection: close\r\n\r\n",
         content_type ? content_type : "text/html",
-        (unsigned long)bodyLen, extra);
+        (unsigned long)bodyLen, extra,
+        WEB_ASSET_ETAG, (unsigned)WEB_CACHE_MAX_AGE);
 
     if (headerLen <= 0 || headerLen >= (int)sizeof(s_HttpTxBuf)) return;
 
@@ -373,12 +391,40 @@ static void SendHTTPResponseBinary(uint8_t link_id, const char* content_type,
 // ~4x smaller, which is the difference between ~25 and ~6 AT+CIPSEND transactions
 // for the biggest page - and every transaction is a chance for the AT layer to
 // desync.
+// True when the request is a revalidation carrying the ETag we are already serving.
+static bool RequestHasCurrentETag(const char* req) {
+    const char* p = ci_strstr(req, "if-none-match:");
+    if (!p) return false;
+    p += 14;
+    while (*p == ' ') p++;
+    return strncmp(p, WEB_ASSET_ETAG, strlen(WEB_ASSET_ETAG)) == 0;
+}
+
+// 304 with no body: the revalidation path that replaces a multi-chunk page resend.
+static void SendNotModified(uint8_t link_id) {
+    const int n = snprintf(s_HttpTxBuf, sizeof(s_HttpTxBuf),
+        "HTTP/1.1 304 Not Modified\r\n"
+        "Access-Control-Allow-Origin: *\r\n"
+        "ETag: %s\r\n"
+        "Cache-Control: public, max-age=%u\r\n"
+        "Connection: close\r\n\r\n",
+        WEB_ASSET_ETAG, (unsigned)WEB_CACHE_MAX_AGE);
+
+    if (n <= 0 || n >= (int)sizeof(s_HttpTxBuf)) return;
+    ESP8266_SendTCPData(link_id, (const uint8_t*)s_HttpTxBuf, (uint16_t)n);
+    osDelay(20);
+}
+
 static void ServePage(uint8_t link_id, const char* req, const char* raw,
                       const uint8_t* gz, uint32_t gzLen) {
+    if (RequestHasCurrentETag(req)) {
+        SendNotModified(link_id);
+        return;
+    }
     if (AcceptsGzip(req)) {
         SendHTTPResponseBinary(link_id, "text/html", gz, gzLen, true);
     } else {
-        SendHTTPResponseLarge(link_id, "text/html", raw, false);
+        SendHTTPResponseLarge(link_id, "text/html", raw, true);
     }
 }
 
