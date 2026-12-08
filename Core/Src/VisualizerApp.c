@@ -1087,9 +1087,6 @@ void Visualizer_Init(void) {
 
 void Visualizer_ProcessAudio(int16_t* inBuf, uint32_t samples) {
     extern volatile bool g_IsEncoding;
-    // Feed the web dashboards before any early-out so /data keeps streaming in
-    // simulation mode too. This is a cheap decimating tap (~128 samples/buffer).
-    WebAudio_Push(inBuf, samples);
     if (g_IsEncoding) g_SimulationMode = false; // Force real view during encoding
 
     // PCM-F1 ring buffer - raw samples for the bit-stream view. It is only ever READ by

@@ -516,8 +516,11 @@ bool ESP8266_Init(UART_HandleTypeDef* huart) {
 
     printf("[ESP8266] Initializing ESP8266 Module on USART6...\r\n");
 
-    // Probing pin orientations (Standard vs Swapped) and baud rates (115200, 9600, 57600, 74880)
-    uint32_t testBauds[] = {115200, 9600, 57600, 74880};
+    // Probing pin orientations (Standard vs Swapped) and baud rates. 460800/921600 are
+    // included because AT+UART_CUR is not cleared by an STM32-only reset: a module left
+    // at a raised baud by a previous firmware stays there until it is power-cycled, and
+    // without these entries this init cannot find it at all.
+    uint32_t testBauds[] = {115200, 460800, 921600, 9600, 57600, 74880};
     bool syncOk = false;
     uint32_t activeBaud = 115200;
     bool activeSwap = false;
