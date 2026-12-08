@@ -20,10 +20,37 @@ static ESP8266_PacketCallback_t g_PacketCallback = NULL;
 static uint32_t s_linkBaud = 115200;
 static bool     s_linkSwapped = false;
 
+// Gap between CIPSEND chunks. The module needs to finish draining one payload
+// before it will accept the next; at 10 ms the second chunk of a page reliably
+// failed, leaving exactly the first chunk delivered.
+#ifndef ESP8266_CHUNK_GAP_MS
+#define ESP8266_CHUNK_GAP_MS 200
+#endif
+
 // Set when a CIPSEND transaction does not complete. The module may then be stuck
 // part-way through a payload, where it treats every following AT command as more
 // payload and never answers again - recoverable only by resetting the module.
 static volatile bool s_atDesync = false;
+
+// Transport health counters. These answer one question definitively: when a
+// transaction fails, was it because bytes never left this side (txTimeouts), bytes
+// never arrived (rxErrors), or because the module went silent while the link was
+// healthy (noPrompt / noSendOk)? Cumulative for the lifetime of the boot.
+typedef struct {
+    uint32_t txBytes;
+    uint32_t txTimeouts;    // TXE never set inside 100 ms: a byte was never queued
+    uint32_t rxErrors;      // framing/overrun flags seen and cleared
+    uint32_t promptOk;      // '>' received after AT+CIPSEND
+    uint32_t noPrompt;      // '>' never arrived
+    uint32_t sendOk;        // SEND OK received
+    uint32_t sendOkLate;    // SEND OK arrived >1.2 s after "Recv N bytes" (old code failed these)
+    uint32_t recvOnly;      // "Recv N bytes" seen but SEND OK never followed
+    uint32_t noSendOk;      // nothing at all came back and the payload stopped mid-way
+    uint32_t rejected;      // explicit SEND FAIL / ERROR
+    uint32_t resyncOk;
+    uint32_t resyncFail;
+} ATStats_t;
+static ATStats_t s_atStats;
 
 // Ring buffer helpers
 static inline uint16_t RxAvailable(void) {
@@ -72,6 +99,7 @@ static void PollUARTRegister(void) {
     if (g_hUart && g_hUart->Instance) {
         uint32_t isr = g_hUart->Instance->ISR;
         if (isr & (USART_ISR_ORE | USART_ISR_NE | USART_ISR_FE | USART_ISR_PE)) {
+            s_atStats.rxErrors++;
             g_hUart->Instance->ICR = (USART_ICR_ORECF | USART_ICR_NCF | USART_ICR_FECF | USART_ICR_PECF);
         }
         if (isr & USART_ISR_RXNE) {
@@ -85,7 +113,9 @@ static void TxByte(uint8_t b) {
     if (g_hUart && g_hUart->Instance) {
         uint32_t start = HAL_GetTick();
         while (!(g_hUart->Instance->ISR & USART_ISR_TXE) && (HAL_GetTick() - start < 100));
+        if (!(g_hUart->Instance->ISR & USART_ISR_TXE)) s_atStats.txTimeouts++;
         g_hUart->Instance->TDR = b;
+        s_atStats.txBytes++;
     }
 }
 
@@ -394,6 +424,15 @@ static bool ResyncByFillingPayload(uint16_t len) {
     return false;
 }
 
+// How long to wait for SEND OK once the module has said "Recv N bytes". The command
+// path answers in milliseconds, but SEND OK is only emitted after the payload has been
+// handed to TCP, and on a congested link that legitimately takes seconds. Waiting 1.2 s
+// here was the bug: it turned a normal busy module into a "failure", after which the
+// recovery path fed filler bytes into an already-complete transaction and forced a full
+// module reset (dropping Wi-Fi and truncating the page in flight).
+#define ESP8266_SENDOK_PROMPT_MS 1200u
+#define ESP8266_SENDOK_LATE_MS   8000u
+
 // Send TCP Data to specific link_id
 bool ESP8266_SendTCPData(uint8_t link_id, const uint8_t* data, uint16_t len) {
     if (!g_hUart || !g_hUart->Instance || !data || len == 0) return false;
@@ -409,6 +448,7 @@ bool ESP8266_SendTCPData(uint8_t link_id, const uint8_t* data, uint16_t len) {
     // minute-long hang). Short waits plus the retry in SendTCPDataChunked recover
     // far faster than one long timeout.
     if (ESP8266_SendCommand(cmd, ">", 1000)) {
+        s_atStats.promptOk++;
         for (uint16_t i = 0; i < len; i++) {
             TxByte(data[i]);
         }
@@ -418,8 +458,17 @@ bool ESP8266_SendTCPData(uint8_t link_id, const uint8_t* data, uint16_t len) {
         uint32_t start = HAL_GetTick();
         uint16_t idx = 0;
         resp[0] = '\0';
+        bool sawRecv = false;
+        uint32_t recvAt = 0;
 
-        while (HAL_GetTick() - start < 1200) {
+        while (true) {
+            // Before the module confirms receipt there is nothing to wait for, so a
+            // short window keeps a desync cheap. After "Recv N bytes" the payload is
+            // in the module's hands and SEND OK only follows once it has been handed
+            // to TCP, which on a busy air link takes far longer than the command path.
+            uint32_t limit = sawRecv ? ESP8266_SENDOK_LATE_MS : ESP8266_SENDOK_PROMPT_MS;
+            if (HAL_GetTick() - start >= limit) break;
+
             PollUARTRegister();
             uint8_t b;
             while (RxReadByte(&b)) {
@@ -428,23 +477,56 @@ bool ESP8266_SendTCPData(uint8_t link_id, const uint8_t* data, uint16_t len) {
                     resp[idx] = '\0';
                 }
             }
-            if (strstr(resp, "SEND OK") != NULL) return true;
+            if (strstr(resp, "SEND OK") != NULL) {
+                s_atStats.sendOk++;
+                if (sawRecv) {
+                    uint32_t late = HAL_GetTick() - recvAt;
+                    if (late > ESP8266_SENDOK_PROMPT_MS) {
+                        s_atStats.sendOkLate++;
+                        printf("[ESP8266] SEND OK %u ms after Recv (old code failed here)\r\n", (unsigned)late);
+                    }
+                }
+                return true;
+            }
             if (strstr(resp, "SEND FAIL") != NULL || strstr(resp, "ERROR") != NULL || strstr(resp, "link is not valid") != NULL) {
+                s_atStats.rejected++;
                 printf("[ESP8266] CIPSEND %d/%u rejected: '%s'\r\n", link_id, len, resp);
                 return false;
             }
+            if (!sawRecv && strstr(resp, "Recv ") != NULL) { sawRecv = true; recvAt = HAL_GetTick(); }
             osDelay(2);
         }
-        printf("[ESP8266] CIPSEND %d/%u no SEND OK: '%s'\r\n", link_id, len, resp);
+
+        if (sawRecv) {
+            // "Recv N bytes" means the module already has the whole payload and is
+            // NOT waiting for more, so the filler-byte resync below (which assumes a
+            // half-sent payload) only corrupts a transaction that had completed. It
+            // also never recovered a link in practice: every attempt logged here
+            // ended in a module reset anyway. Declare the desync and let the caller
+            // reset the module.
+            s_atStats.recvOnly++;
+            printf("[ESP8266] CIPSEND %d/%u Recv confirmed, no SEND OK in %u ms - link needs reset\r\n",
+                   link_id, len, (unsigned)(HAL_GetTick() - start));
+            s_atDesync = true;
+            return false;
+        }
+
+        s_atStats.noSendOk++;
+        printf("[ESP8266] CIPSEND %d/%u no SEND OK after %u B unconfirmed, resp:", link_id, len, (unsigned)idx);
+        for (uint16_t h = 0; h < idx; h++) printf(" %02X", (uint8_t)resp[h]);
+        printf("\r\n");
         // Close out the outstanding payload first; only if that fails is the link
         // actually wedged and in need of a module reset.
         if (ResyncByFillingPayload(len)) {
+            s_atStats.resyncOk++;
             printf("[ESP8266] Payload closed by filler, link still in sync\r\n");
             return false;
         }
+        s_atStats.resyncFail++;
         s_atDesync = true;
         return false;
     }
+    s_atStats.noPrompt++;
     printf("[ESP8266] CIPSEND %d/%u no prompt\r\n", link_id, len);
     ESP8266_ClearRxBuffer();
     s_atDesync = true;
@@ -452,10 +534,22 @@ bool ESP8266_SendTCPData(uint8_t link_id, const uint8_t* data, uint16_t len) {
 }
 
 // Send TCP Data in sequential chunks (handles payloads > 2048 bytes)
+void ESP8266_PrintATStats(void) {
+    printf("[ATSTAT] tx=%lu txTO=%lu rxErr=%lu | prompt=%lu noPrompt=%lu | sendOK=%lu late=%lu noSendOK=%lu recvOnly=%lu rej=%lu | resync=%lu/%lu\r\n",
+           (unsigned long)s_atStats.txBytes, (unsigned long)s_atStats.txTimeouts,
+           (unsigned long)s_atStats.rxErrors,
+           (unsigned long)s_atStats.promptOk, (unsigned long)s_atStats.noPrompt,
+           (unsigned long)s_atStats.sendOk, (unsigned long)s_atStats.sendOkLate,
+           (unsigned long)s_atStats.noSendOk, (unsigned long)s_atStats.recvOnly,
+           (unsigned long)s_atStats.rejected,
+           (unsigned long)s_atStats.resyncOk, (unsigned long)s_atStats.resyncFail);
+}
+
 bool ESP8266_SendTCPDataChunked(uint8_t link_id, const uint8_t* data, uint32_t len, uint16_t chunkSize) {
     if (!data || len == 0) return false;
     if (chunkSize == 0 || chunkSize > 2048) chunkSize = 1024;
 
+    const uint32_t promptBefore = s_atStats.promptOk + s_atStats.noPrompt;
     uint32_t offset = 0;
     while (offset < len) {
         uint16_t thisChunk = (uint16_t)((len - offset > chunkSize) ? chunkSize : (len - offset));
@@ -463,6 +557,9 @@ bool ESP8266_SendTCPDataChunked(uint8_t link_id, const uint8_t* data, uint32_t l
         // single dropped transaction truncates the whole page.
         if (!ESP8266_SendTCPData(link_id, data + offset, thisChunk) &&
             !ESP8266_SendTCPData(link_id, data + offset, thisChunk)) {
+            printf("[ATCHUNK] len=%lu ABORT at %lu/%lu after %lu CIPSEND attempts\r\n",
+                   (unsigned long)len, (unsigned long)offset, (unsigned long)len,
+                   (unsigned long)(s_atStats.promptOk + s_atStats.noPrompt - promptBefore));
             return false;
         }
         offset += thisChunk;
@@ -470,9 +567,12 @@ bool ESP8266_SendTCPDataChunked(uint8_t link_id, const uint8_t* data, uint32_t l
             // The module needs to finish draining one CIPSEND before it will accept
             // the next; at 10 ms the second chunk of a page reliably failed, leaving
             // exactly the first chunk delivered.
-                osDelay(200);
+            osDelay(ESP8266_CHUNK_GAP_MS);
         }
     }
+    printf("[ATCHUNK] len=%lu OK %lu chunks in %lu attempts\r\n",
+           (unsigned long)len, (unsigned long)((len + chunkSize - 1) / chunkSize),
+           (unsigned long)(s_atStats.promptOk + s_atStats.noPrompt - promptBefore));
     return true;
 }
 

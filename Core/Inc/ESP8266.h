@@ -61,6 +61,10 @@ bool ESP8266_NeedsRecovery(void);
 void ESP8266_ClearRecovery(void);
 bool ESP8266_ResetAndReinit(void);
 
+// Transport health counters (tx timeouts, RX errors, CIPSEND prompt/SEND OK hits).
+// Used to distinguish a host-side byte loss from a module that goes silent.
+void ESP8266_PrintATStats(void);
+
 // Status Access
 ESP8266_Status ESP8266_GetStatus(void);
 const char* ESP8266_GetStatusString(void);

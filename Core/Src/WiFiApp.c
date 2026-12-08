@@ -457,6 +457,18 @@ static void WiFiApp_HandleIncomingPacket(uint8_t link_id, const uint8_t* data, u
     memcpy(req, data, copyLen);
     req[copyLen] = '\0';
 
+    // Request arrival log: proves whether a failed client request ever reached us.
+    {
+        char line[52];
+        int n = 0;
+        while (n < (int)sizeof(line) - 1 && req[n] && req[n] != '\r' && req[n] != '\n') {
+            line[n] = req[n];
+            n++;
+        }
+        line[n] = '\0';
+        printf("[HTTP] link=%u bytes=%u '%s'\r\n", link_id, len, line);
+    }
+
     // 1. GET /info (Connection and handshake check for Java CassetteFlow client - case-insensitive)
     if (ci_strncasecmp(req, "GET /info", 9) == 0) {
         if (Visualizer_IsDCTMode()) {
@@ -729,9 +741,15 @@ void StartWiFiTask(void const* argument) {
 
             // Step 3: Run Server loop & monitor connection
             uint32_t lastHealthCheck = HAL_GetTick();
+            uint32_t lastStatDump = HAL_GetTick();
             bool isConnected = true;
             while (isConnected) {
                 ESP8266_Process();
+
+                if (HAL_GetTick() - lastStatDump > 5000) {
+                    lastStatDump = HAL_GetTick();
+                    ESP8266_PrintATStats();
+                }
 
                 // A CIPSEND that never completed leaves the module part-way through
                 // a payload, where it swallows every following AT command. Only a
